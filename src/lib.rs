@@ -170,7 +170,9 @@ impl Plugin for EuclidEight {
         ..AudioIOLayout::const_default()
     }];
 
-    const MIDI_INPUT: MidiConfig = MidiConfig::None;
+    // Live only loads instruments that have a MIDI (event) input bus.
+    // Incoming notes also trigger the drums (GM drum note numbers).
+    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
     const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
 
     type SysExMessage = ();
@@ -221,7 +223,22 @@ impl Plugin for EuclidEight {
             self.clock.stop();
         }
 
+        let mut next_event = context.next_event();
         for (i, channels) in buffer.iter_samples().enumerate() {
+            // Incoming MIDI notes play the matching voice
+            while let Some(event) = next_event {
+                if event.timing() > i as u32 {
+                    break;
+                }
+                if let NoteEvent::NoteOn { note, .. } = event {
+                    if let Some(t) = GM_NOTES.iter().position(|&n| n == note) {
+                        let p = &self.params.tracks[t];
+                        self.voices[t].trigger(p.tune.value(), p.decay.value());
+                    }
+                }
+                next_event = context.next_event();
+            }
+
             // MIDI note-offs
             for t in 0..NUM_TRACKS {
                 if let Some(n) = self.note_off_in[t] {
@@ -316,6 +333,18 @@ impl Vst3Plugin for EuclidEight {
     const VST3_CLASS_ID: [u8; 16] = *b"EuclidEight00001";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instrument_has_midi_input_for_ableton() {
+        // Live rejects VST3 instruments without an event input bus:
+        // "plugin has instrument category, but no valid event input bus"
+        assert!(!matches!(EuclidEight::MIDI_INPUT, MidiConfig::None));
+    }
 }
 
 nih_export_clap!(EuclidEight);
