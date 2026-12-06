@@ -11,17 +11,17 @@ permissions:
 
 jobs:
   dmg:
-    # Apple Silicon runner cross-compiling for Intel (x86_64) with a
+    # Universal (Intel x86_64 + Apple Silicon arm64) build with a
     # macOS 12 Monterey deployment target.
     runs-on: macos-latest
     strategy:
       matrix:
-        target: [x86_64-apple-darwin]
+        target: [universal]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Build and package
         env:

@@ -1,6 +1,6 @@
 EUCLID EIGHT
 Eight-track Euclidean drum machine (VST3 + CLAP)
-Built for Intel Macs, macOS 12 Monterey or later.
+Universal: runs on Intel and Apple Silicon Macs, macOS 12 Monterey or later.
 
 INSTALL
 1. Right-click "Install.command" and choose Open (the first time macOS asks

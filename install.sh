@@ -8,7 +8,7 @@
 set -euo pipefail
 
 NAME="Euclid Eight"
-URL="${EUCLID_ZIP_URL:-https://github.com/mihaivasiu-cmyk/EUCLID/releases/latest/download/Euclid-Eight-macOS12-intel.zip}"
+URL="${EUCLID_ZIP_URL:-https://github.com/mihaivasiu-cmyk/EUCLID/releases/latest/download/Euclid-Eight-macOS12-universal.zip}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

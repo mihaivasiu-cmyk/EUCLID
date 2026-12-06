@@ -19,20 +19,20 @@ grid. Every hit is also sent as a General MIDI drum note.
 `web/index.html` is a standalone prototype with the same patterns, voices and
 defaults. Open it in any browser and press Space.
 
-## Build the macOS DMG (Intel, Monterey)
+## Build the macOS DMG (universal, Monterey and later)
 
 On any Mac (Intel or Apple Silicon) with Xcode Command Line Tools and
 [Rust](https://rustup.rs):
 
 ```sh
 ./build-mac.sh
-# -> dist/Euclid-Eight-0.2.0-macOS12-intel.dmg
+# -> dist/Euclid-Eight-0.2.0-macOS12-universal.dmg
 ```
 
-The script runs the tests, cross-compiles for `x86_64-apple-darwin` with
-`MACOSX_DEPLOYMENT_TARGET=12.0`, ad-hoc signs the bundles, and packages them
-with an installer script into a DMG. `TARGET=aarch64-apple-darwin ./build-mac.sh`
-builds for Apple Silicon instead.
+The script runs the tests, builds one universal binary (Intel + Apple Silicon)
+with `MACOSX_DEPLOYMENT_TARGET=12.0`, ad-hoc signs the bundles, and packages
+them with an installer script into a DMG. `TARGET=x86_64-apple-darwin` builds
+Intel only.
 
 Without a Mac: run the **Build macOS DMG** workflow from the repo's Actions tab
 (or push a `v*` tag). The DMG is attached to the run, and to the GitHub release

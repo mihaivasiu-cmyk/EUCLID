@@ -14,11 +14,14 @@ echo "== Signature"
 codesign --verify --deep --strict --verbose=2 "$VST3"
 codesign -dv "$VST3" 2>&1 | grep -E "Signature|Format|Identifier"
 
-echo "== Load test in pluginval (x86_64 under Rosetta, like an Intel Mac)"
+echo "== Load test in pluginval, once per architecture"
 curl -fsSL -o /tmp/pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
 rm -rf /tmp/pv && ditto -x -k /tmp/pv.zip /tmp/pv
 PV=/tmp/pv/pluginval.app/Contents/MacOS/pluginval
 lipo -archs "$PV"
 /usr/sbin/softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
-arch -x86_64 "$PV" --strictness-level 5 --validate-in-process --skip-gui-tests "$VST3"
-echo "pluginval: PASSED"
+for A in $(lipo -archs "$VST3/Contents/MacOS/Euclid Eight"); do
+  echo "-- $A"
+  arch -"$A" "$PV" --strictness-level 5 --validate-in-process --skip-gui-tests "$VST3"
+  echo "pluginval $A: PASSED"
+done
