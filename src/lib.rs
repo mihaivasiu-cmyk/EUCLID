@@ -6,8 +6,11 @@
 //! Each hit is also sent as a General MIDI drum note.
 
 use nih_plug::prelude::*;
+use nih_plug_egui::EguiState;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+mod editor;
 pub mod euclid;
 pub mod voices;
 
@@ -97,6 +100,8 @@ impl TrackParams {
 
 #[derive(Params)]
 pub struct EuclidParams {
+    #[persist = "editor-state"]
+    pub editor_state: Arc<EguiState>,
     #[id = "rate"]
     pub rate: EnumParam<Rate>,
     #[id = "swing"]
@@ -110,6 +115,7 @@ pub struct EuclidParams {
 impl Default for EuclidParams {
     fn default() -> Self {
         Self {
+            editor_state: editor::default_state(),
             rate: EnumParam::new("Rate", Rate::Sixteenth),
             swing: FloatParam::new("Swing", 0.0, FloatRange::Linear { min: 0.0, max: 0.75 })
                 .with_unit("%")
@@ -138,6 +144,8 @@ pub struct EuclidEight {
     sample_rate: f32,
     voices: [Voice; NUM_TRACKS],
     clock: euclid::StepClock,
+    /// Current step for the GUI, -1 while stopped.
+    playhead: Arc<AtomicI64>,
     /// Fallback clock for hosts that do not report a song position.
     own_beats: f64,
     /// Samples until each track's MIDI note-off.
@@ -151,6 +159,7 @@ impl Default for EuclidEight {
             sample_rate: 44100.0,
             voices: std::array::from_fn(Voice::new),
             clock: euclid::StepClock::default(),
+            playhead: Arc::new(AtomicI64::new(-1)),
             own_beats: 0.0,
             note_off_in: [None; NUM_TRACKS],
         }
@@ -180,6 +189,10 @@ impl Plugin for EuclidEight {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create(self.params.clone(), self.playhead.clone())
     }
 
     fn initialize(
@@ -221,6 +234,7 @@ impl Plugin for EuclidEight {
 
         if !playing {
             self.clock.stop();
+            self.playhead.store(-1, Ordering::Relaxed);
         }
 
         let mut next_event = context.next_event();
@@ -260,6 +274,7 @@ impl Plugin for EuclidEight {
             if playing {
                 let beats = start_beats + i as f64 * beats_per_sample;
                 if let Some(step) = self.clock.tick(beats, spb, swing) {
+                    self.playhead.store(step, Ordering::Relaxed);
                     self.fire(step, i as u32, context);
                 }
             }
