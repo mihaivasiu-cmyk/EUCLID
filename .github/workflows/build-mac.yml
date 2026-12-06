@@ -3,6 +3,7 @@ name: Build macOS DMG
 on:
   workflow_dispatch:
   push:
+    branches: ["**"]
     tags: ["v*"]
 
 jobs:
