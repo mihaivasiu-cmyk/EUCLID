@@ -10,8 +10,10 @@ mkdir -p "$VST3_DIR" "$CLAP_DIR"
 rm -rf "$VST3_DIR/$NAME.vst3" "$CLAP_DIR/$NAME.clap"
 cp -R "$HERE/$NAME.vst3" "$VST3_DIR/"
 cp -R "$HERE/$NAME.clap" "$CLAP_DIR/"
-# The build is not notarized, so remove the download quarantine flag.
-xattr -dr com.apple.quarantine "$VST3_DIR/$NAME.vst3" "$CLAP_DIR/$NAME.clap" 2>/dev/null || true
+# The build is not notarized: clear the download quarantine flag and sign it
+# locally, so Gatekeeper does not report "cannot be opened".
+xattr -cr "$VST3_DIR/$NAME.vst3" "$CLAP_DIR/$NAME.clap"
+codesign --force --deep --sign - "$VST3_DIR/$NAME.vst3" "$CLAP_DIR/$NAME.clap" >/dev/null 2>&1 || true
 
 echo ""
 echo "Installed:"

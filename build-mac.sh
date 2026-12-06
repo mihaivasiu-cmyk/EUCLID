@@ -46,5 +46,11 @@ rm -f "$DMG"
 hdiutil create -volname "$NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
 hdiutil verify "$DMG" >/dev/null
 
+# Plain zip for the Terminal installer (install.sh): both bundles at the top level
+ZIP="$PWD/dist/Euclid-Eight-macOS12-${ARCH_LABEL}.zip"
+rm -f "$ZIP"
+(cd target/bundled && zip -qry "$ZIP" "$NAME.vst3" "$NAME.clap")
+
 echo ""
 echo "Done: $DMG"
+echo "      $ZIP"
