@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Euclid Eight</title>
+<style>
+  :root{
+    --bg:#111214; --panel:#191b1f; --line:#2a2d33; --dim:#5c616b; --text:#d9dce1; --muted:#8b919c;
+    --c0:#ff6b4a; --c1:#ffb23e; --c2:#e8e35a; --c3:#7ad66f; --c4:#3fc9c0; --c5:#4f9dff; --c6:#9c7bff; --c7:#ff6fb5;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+  header{display:flex;align-items:center;gap:18px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  h1{font-size:15px;letter-spacing:.18em;margin:0;font-weight:600}
+  h1 span{color:var(--dim)}
+  .spacer{flex:1}
+  button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+  button:hover{border-color:var(--dim)}
+  button.play{min-width:84px;background:#22252b}
+  button.play.on{background:var(--c3);color:#111;border-color:var(--c3)}
+  label.g{display:flex;align-items:center;gap:8px;color:var(--muted)}
+  input[type=number]{width:62px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
+  select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit}
+  main{display:grid;grid-template-columns:minmax(300px,440px) 1fr;gap:20px;padding:20px}
+  @media (max-width:1150px){main{grid-template-columns:1fr}.rings{max-width:440px;margin:0 auto;width:100%}}
+  .rings{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;aspect-ratio:1/1}
+  .rings svg{width:100%;height:100%;display:block}
+  .tracks{display:flex;flex-direction:column;gap:6px}
+  .trk{display:grid;grid-template-columns:22px 88px 1fr 400px;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .trk.muted{opacity:.45}
+  .num{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:#111;font-weight:700;cursor:pointer;font-size:11px}
+  .name{color:var(--text)}
+  .name small{display:block;color:var(--dim);font-size:11px}
+  .steps{display:flex;gap:3px;flex-wrap:wrap}
+  .st{width:13px;height:18px;border-radius:3px;background:#24272c}
+  .st.on{background:var(--c)}
+  .st.cur{outline:2px solid #fff;outline-offset:-1px}
+  .ctl{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+  .k{display:flex;flex-direction:column;gap:2px;color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+  .k input[type=range]{width:100%;accent-color:var(--c)}
+  .k b{color:var(--text);font-weight:500;font-size:11px}
+  footer{padding:0 20px 20px;color:var(--dim);font-size:11px}
+  @media (max-width:640px){.trk{grid-template-columns:22px 1fr}.steps,.ctl{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<header>
+  <h1>EUCLID <span>EIGHT</span></h1>
+  <button class="play" id="play">▶ Play</button>
+  <label class="g">BPM <input type="number" id="bpm" min="40" max="240" value="120"></label>
+  <label class="g">Rate
+    <select id="rate"><option value="4">1/16</option><option value="2">1/8</option><option value="8">1/32</option><option value="3">1/8T</option><option value="6">1/16T</option></select>
+  </label>
+  <label class="g">Swing <input type="range" id="swing" min="0" max="75" value="0" style="width:90px"><b id="swingv">0%</b></label>
+  <span class="spacer"></span>
+  <button id="rand">Randomize</button>
+  <button id="reset">Reset</button>
+</header>
+<main>
+  <div class="rings"><svg id="rings" viewBox="-110 -110 220 220"></svg></div>
+  <div class="tracks" id="tracks"></div>
+</main>
+<footer>Each track spreads <i>pulses</i> as evenly as possible over <i>steps</i> (Bjorklund), then shifts by <i>rotate</i>. Tracks with different step counts drift against each other (polymeter). Click a track number to mute it. Same engine and defaults as the VST3/CLAP plugin.</footer>
+
+<script>
+// ---------- Pattern logic (mirrors src/euclid.rs) ----------
+function euclid(pulses, steps, rotate){
+  steps = Math.max(1, steps|0); pulses = Math.max(0, Math.min(pulses|0, steps));
+  const out = new Array(steps);
+  // Bucket form of Bjorklund: identical results to the recursive algorithm, up to rotation.
+  for (let i=0;i<steps;i++) out[i] = ((i*pulses) % steps) < pulses;
+  const r = ((rotate % steps) + steps) % steps;
+  return out.map((_,i)=>out[(i - r + steps) % steps]);
+}
+
+const VOICES = ["Kick","Snare","Clap","Closed Hat","Open Hat","Low Tom","High Tom","Rim"];
+const DEFAULTS = [
+  {p:4,s:16,r:0},{p:2,s:16,r:4},{p:3,s:8,r:2},{p:11,s:16,r:0},
+  {p:3,s:16,r:2},{p:3,s:7,r:0},{p:4,s:11,r:1},{p:5,s:12,r:3},
+];
+const state = {
+  playing:false, bpm:120, perBeat:4, swing:0,
+  tracks: DEFAULTS.map((d,i)=>({pulses:d.p,steps:d.s,rotate:d.r,level:0.8,tune:0,decay:0.5,mute:false,pos:-1}))
+};
+
+// ---------- Audio ----------
+let ctx=null, master=null, noiseBuf=null;
+function initAudio(){
+  if (ctx) return;
+  ctx = new (window.AudioContext||window.webkitAudioContext)();
+  master = ctx.createDynamicsCompressor(); master.threshold.value=-10; master.ratio.value=4;
+  const g = ctx.createGain(); g.gain.value=0.8; master.connect(g); g.connect(ctx.destination);
+  noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+  const d = noiseBuf.getChannelData(0); let x=22222;
+  for (let i=0;i<d.length;i++){ x^=x<<13; x^=x>>>17; x^=x<<5; d[i]=((x>>>0)/4294967296)*2-1; }
+}
+function env(param, t, peak, dur){ param.setValueAtTime(peak,t); param.exponentialRampToValueAtTime(0.0001,t+dur); }
+function noise(t,dur){ const s=ctx.createBufferSource(); s.buffer=noiseBuf; s.start(t, Math.random()*0.5); s.stop(t+dur+0.05); return s; }
+function tone(type,f0,f1,t,sweep,dur){ const o=ctx.createOscillator(); o.type=type; o.frequency.setValueAtTime(f0,t); o.frequency.exponentialRampToValueAtTime(f1,t+sweep); o.start(t); o.stop(t+dur+0.05); return o; }
+
+// Voice parameters intentionally match src/voices.rs
+function trigger(v, t, tr){
+  const lvl = tr.level, tune = Math.pow(2, tr.tune/12), dk = 0.25 + tr.decay*1.5;
+  const out = ctx.createGain(); out.gain.value = lvl; out.connect(master);
+  const g = ctx.createGain(); g.connect(out);
+  switch(v){
+    case 0: { const d=0.45*dk; tone("sine",150*tune,48*tune,t,0.06,d).connect(g); env(g.gain,t,1.0,d); break; }
+    case 1: { const d=0.18*dk; const n=noise(t,d), hp=ctx.createBiquadFilter(); hp.type="highpass"; hp.frequency.value=1200; n.connect(hp); hp.connect(g); env(g.gain,t,0.6,d);
+              const g2=ctx.createGain(); g2.connect(out); tone("triangle",220*tune,180*tune,t,0.03,0.1).connect(g2); env(g2.gain,t,0.6,0.1); break; }
+    case 2: { const d=0.22*dk; const n=noise(t,d+0.03), bp=ctx.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=1500*tune; bp.Q.value=1.2; n.connect(bp); bp.connect(g);
+              g.gain.setValueAtTime(0,t); [0,0.011,0.022].forEach(o=>{g.gain.setValueAtTime(0.9,t+o); g.gain.exponentialRampToValueAtTime(0.1,t+o+0.009);}); g.gain.setValueAtTime(0.7,t+0.03); g.gain.exponentialRampToValueAtTime(0.0001,t+0.03+d); break; }
+    case 3: { const d=0.05*dk; const n=noise(t,d), hp=ctx.createBiquadFilter(); hp.type="highpass"; hp.frequency.value=7000*tune; n.connect(hp); hp.connect(g); env(g.gain,t,0.45,d); break; }
+    case 4: { const d=0.35*dk; const n=noise(t,d), hp=ctx.createBiquadFilter(); hp.type="highpass"; hp.frequency.value=6000*tune; n.connect(hp); hp.connect(g); env(g.gain,t,0.35,d); break; }
+    case 5: { const d=0.35*dk; tone("sine",130*tune,85*tune,t,0.12,d).connect(g); env(g.gain,t,0.9,d); break; }
+    case 6: { const d=0.28*dk; tone("sine",210*tune,150*tune,t,0.1,d).connect(g); env(g.gain,t,0.8,d); break; }
+    case 7: { const d=0.04*dk; tone("square",820*tune,780*tune,t,0.02,d).connect(g); env(g.gain,t,0.35,d); break; }
+  }
+}
+
+// ---------- Scheduler ----------
+let nextTime=0, tick=0, timer=null; const queue=[];
+function stepDur(){ return 60/state.bpm/state.perBeat; }
+function schedule(){
+  while (nextTime < ctx.currentTime + 0.12){
+    const swingOff = (tick % 2 === 1) ? stepDur()*state.swing/100*0.5 : 0;
+    const t = nextTime + swingOff;
+    state.tracks.forEach((tr,i)=>{
+      const pat = euclid(tr.pulses,tr.steps,tr.rotate), pos = tick % tr.steps;
+      if (pat[pos] && !tr.mute) trigger(i,t,tr);
+      queue.push({t,i,pos});
+    });
+    nextTime += stepDur(); tick++;
+  }
+}
+function draw(){
+  if (ctx){ while(queue.length && queue[0].t <= ctx.currentTime){ const q=queue.shift(); state.tracks[q.i].pos=q.pos; } }
+  render(true); requestAnimationFrame(draw);
+}
+function start(){ initAudio(); ctx.resume(); tick=0; nextTime=ctx.currentTime+0.05; queue.length=0; timer=setInterval(schedule,25); state.playing=true; ui(); }
+function stop(){ clearInterval(timer); state.playing=false; queue.length=0; state.tracks.forEach(t=>t.pos=-1); ui(); }
+
+// ---------- UI ----------
+const $ = s=>document.querySelector(s);
+const color = i=>getComputedStyle(document.documentElement).getPropertyValue("--c"+i).trim();
+function ui(){ const b=$("#play"); b.textContent = state.playing?"■ Stop":"▶ Play"; b.classList.toggle("on",state.playing); }
+
+function buildTracks(){
+  const host=$("#tracks"); host.innerHTML="";
+  state.tracks.forEach((tr,i)=>{
+    const el=document.createElement("div"); el.className="trk"; el.style.setProperty("--c",color(i));
+    el.innerHTML = `<div class="num" style="background:${color(i)}" title="Mute">${i+1}</div>
+      <div class="name">${VOICES[i]}<small></small></div>
+      <div class="steps"></div>
+      <div class="ctl">
+        ${knob("pulses","Pulses",0,32,1)}${knob("steps","Steps",1,32,1)}${knob("rotate","Rotate",0,31,1)}${knob("level","Level",0,1,0.01)}
+        ${knob("tune","Tune",-12,12,1)}${knob("decay","Decay",0,1,0.01)}
+      </div>`;
+    el.querySelector(".num").onclick=()=>{tr.mute=!tr.mute; render();};
+    el.querySelectorAll("input").forEach(inp=>{
+      inp.value = tr[inp.dataset.k];
+      inp.oninput=()=>{ tr[inp.dataset.k]=parseFloat(inp.value);
+        if (tr.pulses>tr.steps) tr.pulses=tr.steps; render(); };
+    });
+    host.appendChild(el);
+  });
+  render();
+}
+function knob(k,label,min,max,step){ return `<label class="k">${label} <b data-v="${k}"></b><input type="range" data-k="${k}" min="${min}" max="${max}" step="${step}"></label>`; }
+
+let lastSig="";
+function render(fromLoop){
+  const sig = JSON.stringify(state.tracks);
+  if (fromLoop && sig===lastSig) return; lastSig=sig;
+  document.querySelectorAll(".trk").forEach((el,i)=>{
+    const tr=state.tracks[i], pat=euclid(tr.pulses,tr.steps,tr.rotate);
+    el.classList.toggle("muted",tr.mute);
+    el.querySelector("small").textContent=`E(${tr.pulses},${tr.steps})${tr.rotate?" +"+tr.rotate:""}`;
+    const s=el.querySelector(".steps");
+    s.innerHTML = pat.map((on,j)=>`<div class="st${on?" on":""}${j===tr.pos?" cur":""}"></div>`).join("");
+    el.querySelectorAll("input").forEach(inp=>{ const k=inp.dataset.k; if (document.activeElement!==inp) inp.value=tr[k];
+      if (k==="pulses") inp.max = tr.steps; if (k==="rotate") inp.max = Math.max(0,tr.steps-1); });
+    el.querySelectorAll("b[data-v]").forEach(b=>{ const k=b.dataset.v, v=tr[k];
+      b.textContent = k==="level"||k==="decay" ? Math.round(v*100)+"%" : k==="tune" ? (v>0?"+":"")+v+" st" : v; });
+  });
+  drawRings();
+}
+function drawRings(){
+  let h="";
+  state.tracks.forEach((tr,i)=>{
+    const R = 100 - i*11.5, pat=euclid(tr.pulses,tr.steps,tr.rotate), c=color(i), n=tr.steps;
+    h += `<circle r="${R}" fill="none" stroke="#2a2d33" stroke-width="0.6"/>`;
+    const pts=[];
+    pat.forEach((on,j)=>{
+      const a = (j/n)*Math.PI*2 - Math.PI/2, x=Math.cos(a)*R, y=Math.sin(a)*R;
+      if (on) pts.push(`${x.toFixed(2)},${y.toFixed(2)}`);
+      const cur = j===tr.pos;
+      h += `<circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${cur?3.6:on?2.6:1.1}" fill="${on||cur?c:"#3a3e46"}" opacity="${tr.mute?0.3:cur&&!on?0.6:1}"/>`;
+    });
+    if (pts.length>2) h += `<polygon points="${pts.join(" ")}" fill="${c}" fill-opacity="${tr.mute?0.02:0.06}" stroke="${c}" stroke-opacity="${tr.mute?0.1:0.35}" stroke-width="0.5"/>`;
+  });
+  $("#rings").innerHTML=h;
+}
+
+$("#play").onclick=()=> state.playing?stop():start();
+$("#bpm").oninput=e=>{ const v=+e.target.value; if (v>=40&&v<=240) state.bpm=v; };
+$("#rate").onchange=e=> state.perBeat=+e.target.value;
+$("#swing").oninput=e=>{ state.swing=+e.target.value; $("#swingv").textContent=state.swing+"%"; };
+$("#rand").onclick=()=>{ state.tracks.forEach(t=>{ t.steps=[5,7,8,9,11,12,13,16,16,16][Math.random()*10|0]; t.pulses=1+(Math.random()*(t.steps-1)|0); t.rotate=Math.random()*t.steps|0; }); render(); };
+$("#reset").onclick=()=>{ state.tracks.forEach((t,i)=>Object.assign(t,{pulses:DEFAULTS[i].p,steps:DEFAULTS[i].s,rotate:DEFAULTS[i].r,level:0.8,tune:0,decay:0.5,mute:false})); render(); };
+document.addEventListener("keydown",e=>{ if(e.code==="Space" && e.target.tagName!=="INPUT"){ e.preventDefault(); $("#play").click(); } });
+
+buildTracks(); requestAnimationFrame(draw);
+</script>
+</body>
+</html>
