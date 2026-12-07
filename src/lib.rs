@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 mod editor;
 pub mod euclid;
+pub mod fx;
+pub mod patterns;
 pub mod samples;
 pub mod voices;
 
@@ -80,6 +82,51 @@ pub struct TrackParams {
     pub mute: BoolParam,
     #[id = "solo"]
     pub solo: BoolParam,
+    #[id = "pan"]
+    pub pan: FloatParam,
+    #[id = "snd_dly"]
+    pub send_delay: FloatParam,
+    #[id = "snd_rev"]
+    pub send_reverb: FloatParam,
+    #[id = "snd_flg"]
+    pub send_flanger: FloatParam,
+    #[id = "snd_cho"]
+    pub send_chorus: FloatParam,
+    #[id = "snd_flt"]
+    pub send_filter: FloatParam,
+}
+
+/// Default sends, so the effects can be heard straight away.
+const DEFAULT_SENDS: [[f32; NUM_FX]; NUM_TRACKS] = [
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.35, 0.0, 0.0, 0.0],
+    [0.0, 0.25, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.3, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.3, 0.0],
+    [0.25, 0.0, 0.0, 0.0, 0.0],
+];
+pub const NUM_FX: usize = 5;
+pub const FX_NAMES: [&str; NUM_FX] = ["Delay", "Reverb", "Flanger", "Chorus", "LFO Filter"];
+
+fn pct_param(name: String, default: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_unit("%")
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage())
+}
+
+impl TrackParams {
+    pub fn send(&self, fx: usize) -> &FloatParam {
+        match fx {
+            0 => &self.send_delay,
+            1 => &self.send_reverb,
+            2 => &self.send_flanger,
+            3 => &self.send_chorus,
+            _ => &self.send_filter,
+        }
+    }
 }
 
 impl TrackParams {
@@ -103,6 +150,158 @@ impl TrackParams {
                 .with_string_to_value(formatters::s2v_f32_percentage()),
             mute: BoolParam::new(format!("{n} Mute"), false),
             solo: BoolParam::new(format!("{n} Solo"), false),
+            pan: FloatParam::new(format!("{n} Pan"), 0.0, FloatRange::Linear { min: -1.0, max: 1.0 })
+                .with_value_to_string(Arc::new(|v| {
+                    if v.abs() < 0.01 { "C".into() } else if v < 0.0 { format!("{:.0}L", -v * 100.0) } else { format!("{:.0}R", v * 100.0) }
+                })),
+            send_delay: pct_param(format!("{n} Send Delay"), DEFAULT_SENDS[i][0]),
+            send_reverb: pct_param(format!("{n} Send Reverb"), DEFAULT_SENDS[i][1]),
+            send_flanger: pct_param(format!("{n} Send Flanger"), DEFAULT_SENDS[i][2]),
+            send_chorus: pct_param(format!("{n} Send Chorus"), DEFAULT_SENDS[i][3]),
+            send_filter: pct_param(format!("{n} Send LFO Filter"), DEFAULT_SENDS[i][4]),
+        }
+    }
+}
+
+#[derive(Enum, Debug, PartialEq, Clone, Copy)]
+pub enum DelayTime {
+    #[name = "1/16"]
+    Sixteenth,
+    #[name = "1/8"]
+    Eighth,
+    #[name = "1/8 dotted"]
+    DottedEighth,
+    #[name = "1/4"]
+    Quarter,
+}
+
+#[derive(Enum, Debug, PartialEq, Clone, Copy)]
+pub enum FilterType {
+    #[name = "Low-pass"]
+    LowPass,
+    #[name = "High-pass"]
+    HighPass,
+    #[name = "Band-pass"]
+    BandPass,
+}
+
+#[derive(Enum, Debug, PartialEq, Clone, Copy)]
+pub enum LfoRate {
+    #[name = "4 bars"]
+    FourBars,
+    #[name = "1 bar"]
+    OneBar,
+    #[name = "1/2"]
+    Half,
+    #[name = "1/4"]
+    Quarter,
+    #[name = "1/8"]
+    Eighth,
+}
+
+/// The five effect returns.
+#[derive(Params)]
+pub struct FxParams {
+    #[id = "dly_on"]
+    pub delay_on: BoolParam,
+    #[id = "dly_time"]
+    pub delay_time: EnumParam<DelayTime>,
+    #[id = "dly_fb"]
+    pub delay_fb: FloatParam,
+    #[id = "dly_tone"]
+    pub delay_tone: FloatParam,
+    #[id = "dly_ret"]
+    pub delay_ret: FloatParam,
+    #[id = "rev_on"]
+    pub reverb_on: BoolParam,
+    #[id = "rev_size"]
+    pub reverb_size: FloatParam,
+    #[id = "rev_damp"]
+    pub reverb_damp: FloatParam,
+    #[id = "rev_ret"]
+    pub reverb_ret: FloatParam,
+    #[id = "flg_on"]
+    pub flanger_on: BoolParam,
+    #[id = "flg_rate"]
+    pub flanger_rate: FloatParam,
+    #[id = "flg_depth"]
+    pub flanger_depth: FloatParam,
+    #[id = "flg_fb"]
+    pub flanger_fb: FloatParam,
+    #[id = "flg_ret"]
+    pub flanger_ret: FloatParam,
+    #[id = "cho_on"]
+    pub chorus_on: BoolParam,
+    #[id = "cho_rate"]
+    pub chorus_rate: FloatParam,
+    #[id = "cho_depth"]
+    pub chorus_depth: FloatParam,
+    #[id = "cho_ret"]
+    pub chorus_ret: FloatParam,
+    #[id = "flt_on"]
+    pub filter_on: BoolParam,
+    #[id = "flt_type"]
+    pub filter_type: EnumParam<FilterType>,
+    #[id = "flt_cut"]
+    pub filter_cut: FloatParam,
+    #[id = "flt_res"]
+    pub filter_res: FloatParam,
+    #[id = "flt_lrate"]
+    pub filter_lrate: EnumParam<LfoRate>,
+    #[id = "flt_depth"]
+    pub filter_depth: FloatParam,
+    #[id = "flt_ret"]
+    pub filter_ret: FloatParam,
+}
+
+impl FxParams {
+    /// Flanger/chorus rate in Hz from the 0..1 knob.
+    pub fn flanger_hz(&self) -> f32 {
+        0.05 + self.flanger_rate.value() * 3.0
+    }
+    pub fn chorus_hz(&self) -> f32 {
+        0.1 + self.chorus_rate.value() * 3.0
+    }
+    /// Filter cutoff in Hz from the 0..1 knob (80 Hz .. ~14 kHz).
+    pub fn cutoff_hz(&self) -> f32 {
+        80.0 * 2f32.powf(self.filter_cut.value() * 7.5)
+    }
+    pub fn on(&self, fx: usize) -> bool {
+        [&self.delay_on, &self.reverb_on, &self.flanger_on, &self.chorus_on, &self.filter_on][fx].value()
+    }
+    pub fn ret(&self, fx: usize) -> &FloatParam {
+        [&self.delay_ret, &self.reverb_ret, &self.flanger_ret, &self.chorus_ret, &self.filter_ret][fx]
+    }
+}
+
+impl Default for FxParams {
+    fn default() -> Self {
+        Self {
+            delay_on: BoolParam::new("Delay On", true),
+            delay_time: EnumParam::new("Delay Time", DelayTime::DottedEighth),
+            delay_fb: pct_param("Delay Feedback".into(), 0.45),
+            delay_tone: pct_param("Delay Tone".into(), 0.55),
+            delay_ret: pct_param("Delay Return".into(), 0.8),
+            reverb_on: BoolParam::new("Reverb On", true),
+            reverb_size: pct_param("Reverb Size".into(), 0.6),
+            reverb_damp: pct_param("Reverb Damping".into(), 0.45),
+            reverb_ret: pct_param("Reverb Return".into(), 0.8),
+            flanger_on: BoolParam::new("Flanger On", true),
+            flanger_rate: pct_param("Flanger Rate".into(), 0.25),
+            flanger_depth: pct_param("Flanger Depth".into(), 0.6),
+            flanger_fb: pct_param("Flanger Feedback".into(), 0.5),
+            flanger_ret: pct_param("Flanger Return".into(), 0.7),
+            chorus_on: BoolParam::new("Chorus On", true),
+            chorus_rate: pct_param("Chorus Rate".into(), 0.35),
+            chorus_depth: pct_param("Chorus Depth".into(), 0.5),
+            chorus_ret: pct_param("Chorus Return".into(), 0.7),
+            filter_on: BoolParam::new("LFO Filter On", true),
+            filter_type: EnumParam::new("LFO Filter Type", FilterType::LowPass),
+            filter_cut: pct_param("LFO Filter Cutoff".into(), 0.45),
+            filter_res: pct_param("LFO Filter Resonance".into(), 0.35),
+            filter_lrate: EnumParam::new("LFO Filter Speed", LfoRate::OneBar),
+            filter_depth: pct_param("LFO Filter Depth".into(), 0.6),
+            filter_ret: pct_param("LFO Filter Return".into(), 0.8),
         }
     }
 }
@@ -123,6 +322,24 @@ pub struct TrackExtra {
     pub custom: Option<CustomPattern>,
     pub sample_path: Option<String>,
     pub use_sample: bool,
+    /// Velocity (0..1) per step. Empty or short means the default for the rest.
+    #[serde(default)]
+    pub vel: Vec<f32>,
+}
+
+/// Default velocity: accent on every 4th step.
+pub fn default_vel(k: usize) -> f32 {
+    if k % 4 == 0 { 1.0 } else { 0.75 }
+}
+
+impl TrackExtra {
+    pub fn vel_at(&self, k: usize) -> f32 {
+        self.vel.get(k).copied().unwrap_or_else(|| default_vel(k))
+    }
+    /// Full 32-step velocity list, for editing.
+    pub fn vel_full(&self) -> Vec<f32> {
+        (0..32).map(|k| self.vel_at(k)).collect()
+    }
 }
 
 /// Per-track state that isn't an automatable parameter. Saved with the set.
@@ -175,6 +392,8 @@ pub struct EuclidParams {
     pub master: FloatParam,
     #[nested(array, group = "Track")]
     pub tracks: [TrackParams; NUM_TRACKS],
+    #[nested(group = "Effects")]
+    pub fx: FxParams,
 }
 
 impl Default for EuclidParams {
@@ -201,6 +420,7 @@ impl Default for EuclidParams {
             .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
             tracks: std::array::from_fn(TrackParams::new),
+            fx: FxParams::default(),
         }
     }
 }
@@ -215,6 +435,13 @@ pub struct EuclidEight {
     own_beats: f64,
     /// Samples until each track's MIDI note-off.
     note_off_in: [Option<u32>; NUM_TRACKS],
+    /// Velocity of each track's current hit.
+    amp: [f32; NUM_TRACKS],
+    delay: fx::Delay,
+    reverb: fx::Reverb,
+    flanger: fx::Flanger,
+    chorus: fx::Chorus,
+    filter: fx::LfoFilter,
 }
 
 impl Default for EuclidEight {
@@ -233,6 +460,12 @@ impl Default for EuclidEight {
             }),
             own_beats: 0.0,
             note_off_in: [None; NUM_TRACKS],
+            amp: [1.0; NUM_TRACKS],
+            delay: fx::Delay::default(),
+            reverb: fx::Reverb::default(),
+            flanger: fx::Flanger::default(),
+            chorus: fx::Chorus::default(),
+            filter: fx::LfoFilter::default(),
         }
     }
 }
@@ -276,6 +509,12 @@ impl Plugin for EuclidEight {
         for v in &mut self.voices {
             v.set_sample_rate(config.sample_rate);
         }
+        let sr = config.sample_rate;
+        self.delay.prepare(sr);
+        self.reverb.prepare(sr);
+        self.flanger.prepare(sr);
+        self.chorus.prepare(sr);
+        self.filter.prepare(sr);
         // Reload samples saved with the set (on a background thread).
         let extras = self.params.extras.read().clone();
         for (t, ex) in extras.tracks.iter().enumerate() {
@@ -295,6 +534,11 @@ impl Plugin for EuclidEight {
         }
         self.clock.stop();
         self.note_off_in = [None; NUM_TRACKS];
+        self.delay.reset();
+        self.reverb.reset();
+        self.flanger.reset();
+        self.chorus.reset();
+        self.filter.reset();
     }
 
     fn process(
@@ -322,7 +566,7 @@ impl Plugin for EuclidEight {
         let audition = self.shared.audition.swap(0, Ordering::Relaxed);
         for t in 0..NUM_TRACKS {
             if audition & (1 << t) != 0 {
-                self.trigger_track(t);
+                self.trigger_track(t, 1.0);
             }
         }
 
@@ -335,7 +579,7 @@ impl Plugin for EuclidEight {
                 }
                 if let NoteEvent::NoteOn { note, .. } = event {
                     if let Some(t) = GM_NOTES.iter().position(|&n| n == note) {
-                        self.trigger_track(t);
+                        self.trigger_track(t, 1.0);
                     }
                 }
                 next_event = context.next_event();
@@ -367,14 +611,49 @@ impl Plugin for EuclidEight {
                 }
             }
 
-            let mut out = 0.0f32;
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            let mut bus = [0.0f32; NUM_FX];
             for (t, v) in self.voices.iter_mut().enumerate() {
-                out += v.next() * self.params.tracks[t].level.value();
+                let tp = &self.params.tracks[t];
+                let x = v.next() * tp.level.value() * self.amp[t];
+                if x == 0.0 {
+                    continue;
+                }
+                let a = (tp.pan.value() + 1.0) * std::f32::consts::FRAC_PI_4;
+                l += x * a.cos() * std::f32::consts::SQRT_2;
+                r += x * a.sin() * std::f32::consts::SQRT_2;
+                for (f, b) in bus.iter_mut().enumerate() {
+                    *b += x * tp.send(f).value();
+                }
+            }
+            let fxp = &self.params.fx;
+            let beat = 60.0 / tempo as f32;
+            let returns = [
+                self.delay.process(bus[0], beat * fx::DELAY_BEATS[fxp.delay_time.value() as usize], fxp.delay_fb.value(), fxp.delay_tone.value()),
+                self.reverb.process(bus[1], fxp.reverb_size.value(), fxp.reverb_damp.value()),
+                self.flanger.process(bus[2], fxp.flanger_hz(), fxp.flanger_depth.value(), fxp.flanger_fb.value()),
+                self.chorus.process(bus[3], fxp.chorus_hz(), fxp.chorus_depth.value()),
+                self.filter.process(
+                    bus[4],
+                    [fx::FilterMode::LowPass, fx::FilterMode::HighPass, fx::FilterMode::BandPass][fxp.filter_type.value() as usize],
+                    fxp.cutoff_hz(),
+                    fxp.filter_res.value(),
+                    1.0 / (beat * fx::LFO_BEATS[fxp.filter_lrate.value() as usize]),
+                    fxp.filter_depth.value(),
+                ),
+            ];
+            for (f, (rl, rr)) in returns.iter().enumerate() {
+                if fxp.on(f) {
+                    let g = fxp.ret(f).value();
+                    l += rl * g;
+                    r += rr * g;
+                }
             }
             // gentle saturation keeps summed hits from clipping hard
-            let out = (out * 0.9).tanh() * self.params.master.smoothed.next();
-            for s in channels {
-                *s = out;
+            let m = self.params.master.smoothed.next();
+            let out = [(l * 0.9).tanh() * m, (r * 0.9).tanh() * m];
+            for (ch, s) in channels.into_iter().enumerate() {
+                *s = out[ch.min(1)];
             }
         }
 
@@ -388,7 +667,8 @@ impl Plugin for EuclidEight {
 
 impl EuclidEight {
     /// Play track `t` once: its sample if one is loaded and chosen, else the synth.
-    fn trigger_track(&mut self, t: usize) {
+    fn trigger_track(&mut self, t: usize, vel: f32) {
+        self.amp[t] = vel;
         let p = &self.params.tracks[t];
         let use_sample = self.params.extras.try_read().map(|e| e.tracks[t].use_sample).unwrap_or(false);
         let sample = if use_sample {
@@ -411,12 +691,16 @@ impl EuclidEight {
             if p.mute.value() || (any_solo && !p.solo.value()) {
                 continue;
             }
-            let hit = match params.extras.try_read() {
-                Some(ex) => track_hit(p, ex.custom_for(t, p.pulses.value(), p.steps.value(), p.rotate.value()), step),
-                None => track_hit(p, None, step),
+            let k = step.rem_euclid(p.steps.value().max(1) as i64) as usize;
+            let (hit, vel) = match params.extras.try_read() {
+                Some(ex) => (
+                    track_hit(p, ex.custom_for(t, p.pulses.value(), p.steps.value(), p.rotate.value()), step),
+                    ex.tracks[t].vel_at(k),
+                ),
+                None => (track_hit(p, None, step), default_vel(k)),
             };
             if hit {
-                self.trigger_track(t);
+                self.trigger_track(t, vel);
                 if self.note_off_in[t].take().is_some() {
                     context.send_event(NoteEvent::NoteOff {
                         timing,
@@ -431,7 +715,7 @@ impl EuclidEight {
                     voice_id: None,
                     channel: 9,
                     note: GM_NOTES[t],
-                    velocity: p.level.value().max(0.05),
+                    velocity: (vel * p.level.value()).max(0.05),
                 });
                 self.note_off_in[t] = Some(gate);
             }

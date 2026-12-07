@@ -12,13 +12,19 @@ grid. Every hit is also sent as a General MIDI drum note.
 
 | Global | Per track |
 |---|---|
-| Step length (1/8, 1/8T, 1/16, 1/16T, 1/32), Swing, Master | Hits, Steps, Rotate, Volume, Pitch, Length, Mute, Solo |
+| Step length (1/8, 1/8T, 1/16, 1/16T, 1/32), Swing, Master | Hits, Steps, Rotate, Volume, Pitch, Length, Pan, Mute, Solo, 5 sends, per-step velocity |
 
 The plugin window shows all eight patterns as rings. Click any dot on a ring,
 or any pad in the track list, to add or delete a hit by hand (the track is
 marked EDITED; changing hits, steps or rotate returns it to its Euclidean
 pattern). Each track can play its built-in drum synth or a WAV, AIFF or MP3
 sample from disk; the Live set remembers the file and any hand edits.
+
+Every track can be sent to five effect returns: Delay (tempo-synced),
+Reverb, Flanger, Chorus and an LFO Filter (tempo-synced sweep). Each step has
+its own velocity. Clear, Save and Load work on the selected track; saved
+patterns go to `~/Documents/Euclid Eight/Patterns` and can be loaded onto any
+track in any set.
 
 ## Try it in the browser
 
@@ -32,7 +38,7 @@ On any Mac (Intel or Apple Silicon) with Xcode Command Line Tools and
 
 ```sh
 ./build-mac.sh
-# -> dist/Euclid-Eight-0.2.0-macOS12-universal.dmg
+# -> dist/Euclid-Eight-0.3.0-macOS12-universal.dmg
 ```
 
 The script runs the tests, builds one universal binary (Intel + Apple Silicon)
