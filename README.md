@@ -12,7 +12,13 @@ grid. Every hit is also sent as a General MIDI drum note.
 
 | Global | Per track |
 |---|---|
-| Rate (1/8, 1/8T, 1/16, 1/16T, 1/32), Swing, Master | Pulses, Steps, Rotate, Level, Tune, Decay, Mute |
+| Step length (1/8, 1/8T, 1/16, 1/16T, 1/32), Swing, Master | Hits, Steps, Rotate, Volume, Pitch, Length, Mute, Solo |
+
+The plugin window shows all eight patterns as rings. Click any dot on a ring,
+or any pad in the track list, to add or delete a hit by hand (the track is
+marked EDITED; changing hits, steps or rotate returns it to its Euclidean
+pattern). Each track can play its built-in drum synth or a WAV, AIFF or MP3
+sample from disk; the Live set remembers the file and any hand edits.
 
 ## Try it in the browser
 

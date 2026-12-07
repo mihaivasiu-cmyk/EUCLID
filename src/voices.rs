@@ -1,6 +1,8 @@
 //! Eight synthesized drum voices. Parameters match the WebAudio prototype.
 
+use crate::samples::Sample;
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Default)]
 struct Biquad {
@@ -121,6 +123,11 @@ pub struct Voice {
     osc: Osc,
     osc2: Osc,
     filt: Biquad,
+    /// Sample playback (used instead of the synth when a sample is loaded)
+    sample: Option<Arc<Sample>>,
+    spos: f64,
+    sstep: f64,
+    stau: f32,
 }
 
 impl Voice {
@@ -136,7 +143,22 @@ impl Voice {
             osc: Osc::default(),
             osc2: Osc::default(),
             filt: Biquad::default(),
+            sample: None,
+            spos: 0.0,
+            sstep: 1.0,
+            stau: 1.0,
         }
+    }
+
+    /// Play `sample` instead of the synth. `tune_st` repitches it (semitones);
+    /// `decay` 0..1 sets how long it rings: 1 plays it out in full.
+    pub fn trigger_sample(&mut self, sample: Arc<Sample>, tune_st: f32, decay: f32) {
+        self.sstep = (sample.rate / self.sr * 2f32.powf(tune_st / 12.0)) as f64;
+        self.stau = if decay >= 0.99 { f32::INFINITY } else { 0.03 + decay * decay * 2.5 };
+        self.spos = 0.0;
+        self.t = 0.0;
+        self.sample = Some(sample);
+        self.active = true;
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
@@ -160,6 +182,7 @@ impl Voice {
 
     /// `tune_st` in semitones (-12..12), `decay` 0..1.
     pub fn trigger(&mut self, tune_st: f32, decay: f32) {
+        self.sample = None;
         let tune = 2f32.powf(tune_st / 12.0);
         let dk = 0.25 + decay * 1.5;
         let sr = self.sr;
@@ -209,6 +232,22 @@ impl Voice {
     pub fn next(&mut self) -> f32 {
         if !self.active {
             return 0.0;
+        }
+        if let Some(s) = &self.sample {
+            let i = self.spos as usize;
+            if i + 1 >= s.data.len() {
+                self.active = false;
+                return 0.0;
+            }
+            let f = (self.spos - i as f64) as f32;
+            let v = s.data[i] + (s.data[i + 1] - s.data[i]) * f;
+            let env = if self.stau.is_finite() { (-self.t / self.stau).exp() } else { 1.0 };
+            self.spos += self.sstep;
+            self.t += 1.0 / self.sr;
+            if env < 0.0005 {
+                self.active = false;
+            }
+            return v * env;
         }
         let t = self.t;
         let sr = self.sr;
@@ -275,6 +314,19 @@ mod tests {
             assert!(peak > 0.05 && peak < 2.0, "voice {k} peak {peak}");
             assert!(buf[47000..].iter().all(|&x| x == 0.0), "voice {k} never stops");
         }
+    }
+
+    #[test]
+    fn sample_plays_then_stops_and_repitches() {
+        let s = Arc::new(Sample { data: vec![0.5; 1000], rate: 48000.0, path: String::new(), name: String::new(), peaks: vec![] });
+        let mut v = Voice::new(0);
+        v.set_sample_rate(48000.0);
+        v.trigger_sample(s.clone(), 0.0, 1.0);
+        let n = (0..2000).take_while(|_| v.next() != 0.0).count();
+        assert_eq!(n, 999);
+        v.trigger_sample(s, 12.0, 1.0); // an octave up plays twice as fast
+        let n = (0..2000).take_while(|_| v.next() != 0.0).count();
+        assert!((498..=500).contains(&n), "{n}");
     }
 
     #[test]
