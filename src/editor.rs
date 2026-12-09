@@ -15,12 +15,9 @@ use nih_plug_egui::egui::{
 };
 use nih_plug_egui::{create_egui_editor, EguiState};
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// Sized to fit a 13-inch laptop screen alongside Live's own window chrome.
@@ -76,8 +73,6 @@ enum Tab {
     Sends,
 }
 
-type FileFuture = Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>;
-
 #[derive(Default)]
 struct View {
     sel: usize,
@@ -86,8 +81,12 @@ struct View {
     load_open: bool,
     library: Vec<(PathBuf, SavedPattern)>,
     flash: Option<(String, Instant)>,
-    /// A file chooser that is open, and the track it is for.
-    picking: Option<(usize, std::sync::Mutex<FileFuture>)>,
+    /// Tempo being typed in, if the tempo field is in edit mode.
+    tempo_edit: Option<String>,
+    /// Tempo drag in progress: (tempo at start, pointer y at start)
+    tempo_drag: Option<(f32, f32)>,
+    /// Set if drawing the window ever failed; shows a message instead of crashing Live.
+    broken: bool,
     /// Pad being dragged for velocity: (track, step, start velocity, start y)
     pad_drag: Option<(usize, usize, f32, f32)>,
     alien: Option<TextureHandle>,
@@ -123,11 +122,22 @@ pub fn create(params: Arc<EuclidParams>, shared: Arc<Shared>) -> Option<Box<dyn 
             }
         },
         move |ctx, setter, view| {
-            poll_file_chooser(view, &params, &shared);
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(PARCH))
-                .show(ctx, |ui| draw(ui, &params, &shared, setter, view));
-            if shared.playing.load(Ordering::Relaxed) || view.pad_drag.is_some() {
+            // Spacebar starts/stops the plugin's own transport (click the window first
+            // so it has keyboard focus).
+            if view.tempo_edit.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                toggle_play(&params, &shared, view);
+            }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(PARCH)).show(ctx, |ui| {
+                if view.broken {
+                    ui.label(egui::RichText::new("Euclid Eight hit a problem drawing its window. Close and reopen it; the sound keeps playing.").color(OXBLOOD));
+                    return;
+                }
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(ui, &params, &shared, setter, view))).is_ok();
+                if !ok {
+                    view.broken = true;
+                }
+            });
+            if shared.playing.load(Ordering::Relaxed) || view.pad_drag.is_some() || view.tempo_drag.is_some() {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(120));
@@ -138,40 +148,28 @@ pub fn create(params: Arc<EuclidParams>, shared: Arc<Shared>) -> Option<Box<dyn 
 
 // ---------- the file chooser ----------
 //
-// The chooser opens without blocking: on macOS it appears as a sheet on Live's
-// window and this window keeps drawing. (Opening it with a blocking call from
-// inside the draw callback is what crashed Live.)
+// The chooser runs out of process on a background thread (see
+// samples::choose_file), so nothing here touches Live's windows.
 
-fn open_file_chooser(view: &mut View, t: usize) {
-    if view.picking.is_some() {
-        return;
-    }
-    let fut = rfd::AsyncFileDialog::new()
-        .set_title(format!("Choose a sample for {}", VOICE_NAMES[t]))
-        .add_filter("Audio", &["wav", "wave", "aif", "aiff", "mp3"])
-        .pick_file();
-    view.picking = Some((t, std::sync::Mutex::new(Box::pin(fut))));
+fn open_file_chooser(params: &EuclidParams, shared: &Arc<Shared>, t: usize) {
+    let extras = params.extras.clone();
+    shared.samples.pick(t, format!("Choose a sample for {}", VOICE_NAMES[t]), move |s| {
+        let mut ex = extras.write();
+        ex.tracks[t].sample_path = Some(s.path.clone());
+        ex.tracks[t].use_sample = true;
+    });
 }
 
-fn poll_file_chooser(view: &mut View, params: &Arc<EuclidParams>, shared: &Arc<Shared>) {
-    let Some((t, fut)) = view.picking.as_mut() else { return };
-    let t = *t;
-    let mut cx = Context::from_waker(Waker::noop());
-    let poll = match fut.get_mut() {
-        Ok(f) => f.as_mut().poll(&mut cx),
-        Err(_) => Poll::Ready(None),
-    };
-    if let Poll::Ready(result) = poll {
-        view.picking = None;
-        if let Some(handle) = result {
-            let extras = params.extras.clone();
-            shared.samples.start_load(t, handle.path().to_path_buf(), move |s| {
-                let mut ex = extras.write();
-                ex.tracks[t].sample_path = Some(s.path.clone());
-                ex.tracks[t].use_sample = true;
-            });
-        }
+// ---------- transport ----------
+
+fn toggle_play(params: &EuclidParams, shared: &Arc<Shared>, view: &mut View) {
+    if shared.following_live.load(Ordering::Relaxed) {
+        view.flash = Some(("Live is playing: stop Live, or turn off Live Sync".into(), Instant::now() + Duration::from_millis(2200)));
+        return;
     }
+    let _ = params;
+    let now = shared.own_play.load(Ordering::Relaxed);
+    shared.own_play.store(!now, Ordering::Relaxed);
 }
 
 // ---------- small drawing helpers ----------
@@ -445,7 +443,7 @@ fn draw(ui: &mut Ui, params: &EuclidParams, shared: &Arc<Shared>, setter: &Param
         "---.-.-".into()
     };
     lcd(at(30.0, 18.0, 104.0, 40.0), "POSITION", &pos_text);
-    lcd(at(144.0, 18.0, 136.0, 40.0), "TEMPO · SET IN LIVE", &format!("{:.2} BPM", shared.tempo.load(Ordering::Relaxed)));
+    tempo_field(ui, &p, params, shared, setter, view, at(144.0, 18.0, 136.0, 40.0));
     p.text(o + vec2(298.0, 19.0), Align2::LEFT_TOP, "STEP LENGTH", mono(10.0), CREAM);
     let rate_name = match rate {
         Rate::Sixteenth => "1/16 note",
@@ -464,13 +462,26 @@ fn draw(ui: &mut Ui, params: &EuclidParams, shared: &Arc<Shared>, setter: &Param
         setter.end_set_parameter(&params.rate);
     }
     param_slider(ui, setter, &params.swing, "swing", at(428.0, 19.0, 180.0, 34.0), "SWING (SHUFFLE)", &format!("{:.0}%", params.swing.value() * 100.0), "", true, None);
-    let badge = at(632.0, 25.0, 196.0, 26.0);
-    p.rect_filled(badge, CornerRadius::same(13), CREAM);
-    p.rect_stroke(badge, CornerRadius::same(13), Stroke::new(2.0_f32, INK), StrokeKind::Inside);
-    let dot = badge.left_center() + vec2(15.0, 0.0);
-    p.circle_filled(dot, 5.0, if playing { GREEN } else { Color32::from_rgb(0x8a, 0x7a, 0x5a) });
-    p.circle_stroke(dot, 5.0, Stroke::new(1.5_f32, INK));
-    p.text(dot + vec2(13.0, 0.0), Align2::LEFT_CENTER, if playing { "LOCKED TO LIVE" } else { "WAITING FOR LIVE" }, mono(11.0), INK);
+    let following = shared.following_live.load(Ordering::Relaxed);
+    let own = shared.own_play.load(Ordering::Relaxed);
+    let (label, fill, txt, tip) = if following {
+        ("▶ LIVE", GREEN, INK, "Following Live's transport. Stop Live, or turn off Live Sync, to use Play here")
+    } else if own {
+        ("■ STOP", OXBLOOD, CREAM, "Stop (spacebar)")
+    } else {
+        ("▶ PLAY", GREEN, INK, "Play at the plugin's tempo (spacebar). Click the window first so it gets the key")
+    };
+    if button(ui, "play", at(632.0, 22.0, 96.0, 32.0), label, fill, txt, mono(12.0)).on_hover_text(tip).clicked() {
+        toggle_play(params, shared, view);
+    }
+    let sync = params.live_sync.value();
+    if button(ui, "sync", at(734.0, 22.0, 96.0, 32.0), if sync { "LIVE SYNC" } else { "SYNC OFF" }, if sync { OCHRE } else { CREAM }, INK, mono(11.0))
+        .on_hover_text(if sync { "On: when Live plays, Euclid Eight follows Live's tempo and position" } else { "Off: Euclid Eight ignores Live's transport and runs on its own Play and tempo" })
+        .clicked()
+    {
+        set_bool(setter, &params.live_sync, !sync);
+    }
+    let _ = playing;
     plate(&p, at(858.0, 12.0, 288.0, 52.0));
     param_slider(ui, setter, &params.master, "master", at(878.0, 19.0, 248.0, 34.0), "MASTER VOLUME", &format!("{:.1} dB", util::gain_to_db(params.master.value())), "", true, None);
 
@@ -503,7 +514,7 @@ fn draw(ui: &mut Ui, params: &EuclidParams, shared: &Arc<Shared>, setter: &Param
     p.rect_stroke(arch, arch_rad, Stroke::new(2.5_f32, INK), StrokeKind::Inside);
 
     let sel = view.sel.min(NUM_TRACKS - 1);
-    sound_panel(ui, &p, params, shared, view, sel, at(14.0, 412.0, 250.0, 296.0));
+    sound_panel(ui, &p, params, shared, sel, at(14.0, 412.0, 250.0, 296.0));
 
     // ===== middle =====
     orrery(ui, &p, params, setter, view, step, any_solo, at(278.0, 76.0, 420.0, 400.0));
@@ -536,7 +547,75 @@ fn draw(ui: &mut Ui, params: &EuclidParams, shared: &Arc<Shared>, setter: &Param
     }
 }
 
-fn sound_panel(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Shared>, view: &mut View, t: usize, r: Rect) {
+/// Tempo display. While following Live it shows Live's tempo (read-only);
+/// otherwise click to type a tempo, or drag up/down, like Live's tempo field.
+#[allow(clippy::too_many_arguments)]
+fn tempo_field(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Shared>, setter: &ParamSetter, view: &mut View, r: Rect) {
+    let following = shared.following_live.load(Ordering::Relaxed);
+    p.rect_filled(r, CornerRadius::same(4), LCD);
+    let editing = view.tempo_edit.is_some();
+    p.rect_stroke(r, CornerRadius::same(4), Stroke::new(2.0_f32, if editing { AMBER } else { Color32::from_rgb(0x3a, 0x2a, 0x10) }), StrokeKind::Inside);
+    p.text(r.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, if following { "TEMPO · FROM LIVE" } else { "TEMPO · TYPE OR DRAG" }, mono(8.5), Color32::from_rgb(0xc8, 0xa0, 0x50));
+    let tp = &params.own_tempo;
+    if following {
+        view.tempo_edit = None;
+        p.text(r.left_bottom() + vec2(8.0, -4.0), Align2::LEFT_BOTTOM, format!("{:.2} BPM", shared.tempo.load(Ordering::Relaxed)), mono(17.0), AMBER);
+        ui.interact(r, Id::new("tempo"), Sense::hover()).on_hover_text("Live is playing, so its tempo is used. Turn off Live Sync to set your own");
+        return;
+    }
+    if let Some(buf) = view.tempo_edit.as_mut() {
+        let edit_r = Rect::from_min_max(r.left_bottom() + vec2(6.0, -24.0), r.right_bottom() - vec2(6.0, 2.0));
+        let resp = ui.put(
+            edit_r,
+            egui::TextEdit::singleline(buf).font(mono(17.0)).text_color(AMBER).frame(false).desired_width(edit_r.width()).char_limit(7),
+        );
+        if !resp.has_focus() && !resp.lost_focus() {
+            resp.request_focus();
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc {
+            view.tempo_edit = None;
+        } else if enter || resp.lost_focus() {
+            if let Ok(v) = buf.trim().replace(',', ".").parse::<f32>() {
+                setter.begin_set_parameter(tp);
+                setter.set_parameter(tp, v.clamp(40.0, 240.0));
+                setter.end_set_parameter(tp);
+            }
+            view.tempo_edit = None;
+        }
+        return;
+    }
+    p.text(r.left_bottom() + vec2(8.0, -4.0), Align2::LEFT_BOTTOM, format!("{:.2} BPM", tp.value()), mono(17.0), AMBER);
+    let resp = ui
+        .interact(r, Id::new("tempo"), Sense::click_and_drag())
+        .on_hover_text("Click to type a tempo, or drag up/down. Double-click: 120");
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            view.tempo_drag = Some((tp.value(), pos.y));
+            setter.begin_set_parameter(tp);
+        }
+    }
+    if resp.dragged() {
+        if let (Some((v0, y0)), Some(pos)) = (view.tempo_drag, resp.interact_pointer_pos()) {
+            setter.set_parameter(tp, (v0 + ((y0 - pos.y) / 3.0).round()).clamp(40.0, 240.0));
+        }
+    }
+    if resp.drag_stopped() {
+        view.tempo_drag = None;
+        setter.end_set_parameter(tp);
+    }
+    if resp.double_clicked() {
+        setter.begin_set_parameter(tp);
+        setter.set_parameter(tp, 120.0);
+        setter.end_set_parameter(tp);
+        view.tempo_edit = None;
+    } else if resp.clicked() {
+        view.tempo_edit = Some(format!("{:.2}", tp.value()));
+    }
+}
+
+fn sound_panel(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Shared>, t: usize, r: Rect) {
     card(p, r, CARD, CornerRadius { nw: 5, ne: 14, sw: 14, se: 5 }, INK);
     let col = COLORS[t];
     let x0 = r.left() + 12.0;
@@ -558,7 +637,7 @@ fn sound_panel(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Sha
         if sample.is_some() {
             params.extras.write().tracks[t].use_sample = true;
         } else {
-            open_file_chooser(view, t);
+            open_file_chooser(params, shared, t);
         }
     }
 
@@ -579,7 +658,7 @@ fn sound_panel(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Sha
     for seg in [[ac + vec2(0.0, 7.0), ac - vec2(0.0, 7.0)], [ac - vec2(5.0, 2.0), ac - vec2(0.0, 7.0)], [ac + vec2(5.0, -2.0), ac - vec2(0.0, 7.0)]] {
         p.line_segment(seg, Stroke::new(2.2_f32, OXBLOOD));
     }
-    let picking = view.picking.as_ref().map(|(pt, _)| *pt == t).unwrap_or(false);
+    let picking = shared.samples.picking[t].load(Ordering::Relaxed);
     let loading = shared.samples.loading[t].load(Ordering::Relaxed);
     let err = shared.samples.errors.lock()[t].clone();
     let (line1, line2, c2) = if picking {
@@ -597,7 +676,7 @@ fn sound_panel(ui: &mut Ui, p: &Painter, params: &EuclidParams, shared: &Arc<Sha
     p.text(pos2(dz.center().x, dz.top() + 38.0), Align2::CENTER_CENTER, line1, sans(13.5), INK);
     p.text(pos2(dz.center().x, dz.top() + 56.0), Align2::CENTER_CENTER, line2, sans(11.0), c2);
     if dresp.clicked() {
-        open_file_chooser(view, t);
+        open_file_chooser(params, shared, t);
     }
 
     let wv = Rect::from_min_size(pos2(x0, r.top() + 152.0), vec2(w, 42.0));

@@ -367,12 +367,37 @@ pub fn track_hit(p: &TrackParams, custom: Option<&CustomPattern>, step: i64) -> 
     }
 }
 
+/// Where the beat clock comes from.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum ClockSource {
+    /// Following Live's transport (Live is playing and Live Sync is on).
+    Live,
+    /// The plugin's own Play button / spacebar, at the plugin's own tempo.
+    Own,
+    Stopped,
+}
+
+pub fn clock_source(live_playing: bool, live_sync: bool, own_play: bool) -> ClockSource {
+    if live_playing && live_sync {
+        ClockSource::Live
+    } else if own_play {
+        ClockSource::Own
+    } else {
+        ClockSource::Stopped
+    }
+}
+
 /// State shared between the audio thread and the window.
 pub struct Shared {
     /// Current step, -1 while stopped.
     pub playhead: AtomicI64,
     pub playing: AtomicBool,
+    /// Tempo in use (Live's while following Live, else the plugin's own).
     pub tempo: AtomicF32,
+    /// The plugin's own transport (Play button / spacebar).
+    pub own_play: AtomicBool,
+    /// True while the plugin is following Live's transport.
+    pub following_live: AtomicBool,
     /// Bit per track: the window asks the audio thread to play it once.
     pub audition: AtomicU8,
     pub samples: Arc<SampleSlots>,
@@ -384,6 +409,12 @@ pub struct EuclidParams {
     pub editor_state: Arc<EguiState>,
     #[persist = "extras"]
     pub extras: Arc<RwLock<Extras>>,
+    /// The plugin's own tempo, used when it isn't following Live.
+    #[id = "tempo"]
+    pub own_tempo: FloatParam,
+    /// Follow Live's transport whenever Live is playing.
+    #[id = "livesync"]
+    pub live_sync: BoolParam,
     #[id = "rate"]
     pub rate: EnumParam<Rate>,
     #[id = "swing"]
@@ -401,6 +432,11 @@ impl Default for EuclidParams {
         Self {
             editor_state: editor::default_state(),
             extras: Arc::new(RwLock::new(Extras::default())),
+            own_tempo: FloatParam::new("Tempo", 120.0, FloatRange::Linear { min: 40.0, max: 240.0 })
+                .with_step_size(0.01)
+                .with_unit(" BPM")
+                .with_value_to_string(Arc::new(|v| format!("{v:.2}"))),
+            live_sync: BoolParam::new("Live Sync", true),
             rate: EnumParam::new("Rate", Rate::Sixteenth),
             swing: FloatParam::new("Swing", 0.0, FloatRange::Linear { min: 0.0, max: 0.75 })
                 .with_unit("%")
@@ -433,6 +469,8 @@ pub struct EuclidEight {
     shared: Arc<Shared>,
     /// Fallback clock for hosts that do not report a song position.
     own_beats: f64,
+    /// Was the plugin's own clock running in the previous block?
+    own_was_running: bool,
     /// Samples until each track's MIDI note-off.
     note_off_in: [Option<u32>; NUM_TRACKS],
     /// Velocity of each track's current hit.
@@ -455,10 +493,13 @@ impl Default for EuclidEight {
                 playhead: AtomicI64::new(-1),
                 playing: AtomicBool::new(false),
                 tempo: AtomicF32::new(120.0),
+                own_play: AtomicBool::new(false),
+                following_live: AtomicBool::new(false),
                 audition: AtomicU8::new(0),
                 samples: Arc::new(SampleSlots::default()),
             }),
             own_beats: 0.0,
+            own_was_running: false,
             note_off_in: [None; NUM_TRACKS],
             amp: [1.0; NUM_TRACKS],
             delay: fx::Delay::default(),
@@ -548,9 +589,25 @@ impl Plugin for EuclidEight {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let transport = context.transport();
-        let playing = transport.playing;
-        let tempo = transport.tempo.unwrap_or(120.0);
-        let host_beats = transport.pos_beats();
+        let live_playing = transport.playing;
+        let live_sync = self.params.live_sync.value();
+        // Live starting takes over from the plugin's own Play.
+        if live_playing && live_sync && self.shared.own_play.load(Ordering::Relaxed) {
+            self.shared.own_play.store(false, Ordering::Relaxed);
+        }
+        let source = clock_source(live_playing, live_sync, self.shared.own_play.load(Ordering::Relaxed));
+        if source == ClockSource::Own && !self.own_was_running {
+            // Own Play pressed: start from bar 1.
+            self.own_beats = 0.0;
+            self.clock.stop();
+        }
+        self.own_was_running = source == ClockSource::Own;
+        let (playing, tempo, host_beats) = match source {
+            ClockSource::Live => (true, transport.tempo.unwrap_or(120.0), transport.pos_beats()),
+            ClockSource::Own => (true, self.params.own_tempo.value() as f64, None),
+            ClockSource::Stopped => (false, self.params.own_tempo.value() as f64, None),
+        };
+        self.shared.following_live.store(source == ClockSource::Live, Ordering::Relaxed);
         let beats_per_sample = tempo / 60.0 / self.sample_rate as f64;
         let start_beats = host_beats.unwrap_or(self.own_beats);
 
@@ -772,6 +829,17 @@ mod tests {
         let back: Extras = serde_json::from_str(&serde_json::to_string(&ex).unwrap()).unwrap();
         assert_eq!(back.tracks[2].sample_path.as_deref(), Some("/Users/me/clap.wav"));
         assert_eq!(back.tracks[5].custom, ex.tracks[5].custom);
+    }
+
+    #[test]
+    fn clock_follows_live_or_runs_on_its_own() {
+        use ClockSource::*;
+        assert_eq!(clock_source(true, true, false), Live);
+        assert_eq!(clock_source(true, true, true), Live); // Live wins
+        assert_eq!(clock_source(true, false, true), Own); // sync off: own Play
+        assert_eq!(clock_source(true, false, false), Stopped);
+        assert_eq!(clock_source(false, true, true), Own);
+        assert_eq!(clock_source(false, true, false), Stopped);
     }
 
     #[test]

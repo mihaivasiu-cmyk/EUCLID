@@ -95,10 +95,52 @@ pub fn load(path: &Path) -> Result<Sample, String> {
     })
 }
 
+/// Ask the user for an audio file. Blocks, so call it from a background thread.
+/// Returns `Ok(None)` if they cancel.
+///
+/// On macOS the chooser runs in a separate helper process (osascript), so it
+/// never touches Live's own windows or application state. Opening a native
+/// panel from inside the plugin is what crashed Live.
+pub fn choose_file(prompt: &str) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let prompt = prompt.replace(['"', '\\'], "");
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "activate",
+                "-e",
+                &format!("set f to choose file with prompt \"{prompt}\" of type {{\"public.audio\"}}"),
+                "-e",
+                "POSIX path of f",
+            ])
+            .output()
+            .map_err(|e| format!("Can't open the file chooser: {e}"))?;
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok((!path.is_empty()).then(|| PathBuf::from(path)));
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("-128") {
+            return Ok(None); // cancelled
+        }
+        Err(format!("File chooser failed: {}", err.trim()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(rfd::FileDialog::new()
+            .set_title(prompt)
+            .add_filter("Audio", &["wav", "wave", "aif", "aiff", "mp3"])
+            .pick_file())
+    }
+}
+
 /// Samples currently loaded per track, plus loading state for the GUI.
 #[derive(Default)]
 pub struct SampleSlots {
     pub slots: RwLock<[Option<Arc<Sample>>; NUM_TRACKS]>,
+    /// A file chooser is open for this track.
+    pub picking: [AtomicBool; NUM_TRACKS],
     pub loading: [AtomicBool; NUM_TRACKS],
     pub errors: Mutex<[Option<String>; NUM_TRACKS]>,
     /// Every sample ever loaded stays alive here, so the audio thread never
@@ -117,19 +159,45 @@ impl SampleSlots {
     ) {
         let me = self.clone();
         me.loading[track].store(true, Ordering::Relaxed);
+        std::thread::spawn(move || me.load_into(track, &path, on_done));
+    }
+
+    /// Show the file chooser for `track` and load what the user picks, all on
+    /// a background thread. Does nothing if a chooser is already open.
+    pub fn pick(self: &Arc<Self>, track: usize, prompt: String, on_done: impl FnOnce(&Sample) + Send + 'static) {
+        if self.picking.iter().any(|p| p.load(Ordering::Relaxed)) {
+            return;
+        }
+        let me = self.clone();
+        me.picking[track].store(true, Ordering::Relaxed);
         std::thread::spawn(move || {
-            match load(&path) {
-                Ok(s) => {
-                    let s = Arc::new(s);
-                    me.graveyard.lock().push(s.clone());
-                    on_done(&s);
-                    me.slots.write()[track] = Some(s);
-                    me.errors.lock()[track] = None;
+            let chosen = std::panic::catch_unwind(|| choose_file(&prompt)).unwrap_or_else(|_| Err("File chooser failed".into()));
+            me.picking[track].store(false, Ordering::Relaxed);
+            match chosen {
+                Ok(Some(path)) => {
+                    me.loading[track].store(true, Ordering::Relaxed);
+                    me.load_into(track, &path, on_done);
                 }
+                Ok(None) => {}
                 Err(e) => me.errors.lock()[track] = Some(e),
             }
-            me.loading[track].store(false, Ordering::Relaxed);
         });
+    }
+
+    fn load_into(&self, track: usize, path: &Path, on_done: impl FnOnce(&Sample)) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(path)))
+            .unwrap_or_else(|_| Err("This file couldn't be read".into()));
+        match result {
+            Ok(s) => {
+                let s = Arc::new(s);
+                self.graveyard.lock().push(s.clone());
+                on_done(&s);
+                self.slots.write()[track] = Some(s);
+                self.errors.lock()[track] = None;
+            }
+            Err(e) => self.errors.lock()[track] = Some(e),
+        }
+        self.loading[track].store(false, Ordering::Relaxed);
     }
 
     pub fn clear(&self, track: usize) {
