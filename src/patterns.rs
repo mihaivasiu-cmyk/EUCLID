@@ -15,6 +15,9 @@ pub struct SavedPattern {
     /// Hand-edited hits, if the pattern was edited.
     pub custom: Option<Vec<bool>>,
     pub vel: Vec<f32>,
+    /// The whole pattern with chance and rolls (0.5 and later).
+    #[serde(default)]
+    pub pat: Option<crate::project::TrackPat>,
 }
 
 pub fn library_dir() -> Option<PathBuf> {
@@ -76,7 +79,7 @@ mod tests {
     fn save_list_and_no_overwrite() {
         let dir = std::env::temp_dir().join(format!("euclid-patterns-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let p = SavedPattern { name: "Kick 1 · E(4,16)".into(), from: "Kick".into(), pulses: 4, steps: 16, rotate: 0, custom: None, vel: vec![1.0; 32] };
+        let p = SavedPattern { name: "Kick 1 · E(4,16)".into(), from: "Kick".into(), pulses: 4, steps: 16, rotate: 0, custom: None, vel: vec![1.0; 32], pat: None };
         let a = save(&dir, &p).unwrap();
         let b = save(&dir, &p).unwrap();
         assert_ne!(a, b);

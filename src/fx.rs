@@ -341,3 +341,125 @@ mod tests {
         assert!(e / (SR / 2.0) < 0.01, "{e}");
     }
 }
+
+/// Granulizer: a few seconds of what's sent in, read back as many short,
+/// overlapping, scattered grains. Freeze stops recording so the cloud holds.
+pub struct Granulizer {
+    buf: Vec<f32>,
+    w: usize,
+    next_grain: i32,
+    grains: [Grain; 16],
+    rng: u32,
+    sr: f32,
+}
+#[derive(Clone, Copy, Default)]
+struct Grain {
+    on: bool,
+    pos: f32,
+    rate: f32,
+    age: u32,
+    len: u32,
+    l: f32,
+    r: f32,
+}
+impl Default for Granulizer {
+    fn default() -> Self {
+        Granulizer { buf: vec![], w: 0, next_grain: 0, grains: [Grain::default(); 16], rng: 0x1234_5678, sr: 44100.0 }
+    }
+}
+impl Granulizer {
+    pub fn prepare(&mut self, sr: f32) {
+        self.sr = sr;
+        self.buf = vec![0.0; (sr * 3.0) as usize];
+        self.reset();
+    }
+    pub fn reset(&mut self) {
+        self.buf.iter_mut().for_each(|x| *x = 0.0);
+        self.grains = [Grain::default(); 16];
+        self.w = 0;
+    }
+    fn rnd(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+    /// `size` and `spread` 0..1; `pitch` 0 same, 1 octave up, 2 octave down, 3 a mix.
+    /// `active` false (nothing sent, not frozen) skips the work.
+    pub fn process(&mut self, x: f32, size: f32, spread: f32, pitch: usize, freeze: bool, active: bool) -> (f32, f32) {
+        let n = self.buf.len();
+        if n == 0 {
+            return (0.0, 0.0);
+        }
+        if !freeze {
+            self.buf[self.w] = x;
+        }
+        self.w = (self.w + 1) % n;
+        if !active && self.grains.iter().all(|g| !g.on) {
+            return (0.0, 0.0);
+        }
+        let gl = ((0.02 + size * 0.25) * self.sr) as u32;
+        self.next_grain -= 1;
+        if self.next_grain <= 0 && active {
+            self.next_grain = (self.sr / (14.0 + spread * 22.0) * (0.6 + self.rnd() * 0.8)) as i32;
+            if let Some(slot) = self.grains.iter().position(|g| !g.on) {
+                let mut rate = [1.0, 2.0, 0.5, 1.0][pitch.min(3)];
+                if pitch == 3 {
+                    rate = [1.0, 2.0, 0.5, 1.5][(self.rnd() * 4.0) as usize % 4];
+                }
+                rate *= 1.0 + (self.rnd() - 0.5) * 0.03 * spread;
+                let back = gl as f32 * rate.max(1.0) + 64.0 + self.rnd() * spread * self.sr * 1.4;
+                let pan = (self.rnd() * 2.0 - 1.0) * spread;
+                let a = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                let pos = (self.w as f32 - back).rem_euclid(n as f32);
+                self.grains[slot] = Grain { on: true, pos, rate, age: 0, len: gl.max(1), l: a.cos(), r: a.sin() };
+            }
+        }
+        let (mut l, mut r) = (0.0, 0.0);
+        for gi in 0..self.grains.len() {
+            let g = &mut self.grains[gi];
+            if !g.on {
+                continue;
+            }
+            let p = g.pos as usize % n;
+            let fr = g.pos - g.pos.floor();
+            let s = self.buf[p] * (1.0 - fr) + self.buf[(p + 1) % n] * fr;
+            let en = (std::f32::consts::PI * g.age as f32 / g.len as f32).sin();
+            let v = s * en * en;
+            l += v * g.l;
+            r += v * g.r;
+            g.pos = (g.pos + g.rate).rem_euclid(n as f32);
+            g.age += 1;
+            if g.age >= g.len {
+                g.on = false;
+            }
+        }
+        (l * 0.55, r * 0.55)
+    }
+}
+
+#[cfg(test)]
+mod grain_tests {
+    use super::*;
+    #[test]
+    fn granulizer_makes_sound_from_input_and_stays_finite() {
+        let mut g = Granulizer::default();
+        g.prepare(44100.0);
+        let mut energy = 0.0;
+        for i in 0..44100 * 2 {
+            let x = if i % 11025 < 2000 { (i as f32 * 0.05).sin() } else { 0.0 };
+            let (l, r) = g.process(x, 0.4, 0.6, 3, false, true);
+            assert!(l.is_finite() && r.is_finite());
+            energy += l * l + r * r;
+        }
+        assert!(energy > 1.0);
+        // silent and idle when nothing is sent
+        let mut h = Granulizer::default();
+        h.prepare(44100.0);
+        for _ in 0..1000 {
+            assert_eq!(h.process(0.0, 0.4, 0.6, 0, false, false), (0.0, 0.0));
+        }
+    }
+}
