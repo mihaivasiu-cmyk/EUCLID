@@ -114,13 +114,78 @@ pub struct TrackSetup {
     /// Stutter grabs this track.
     #[serde(default)]
     pub stut: bool,
+    /// The sample editor's settings (the file itself is never changed).
+    #[serde(default)]
+    pub edit: SampleEdit,
 }
+
+/// Non-destructive sample edits. The "work" sound is the original between `a` and
+/// `b` (fractions of the file), played backwards if `rev`. `inp`/`out` are
+/// fractions of the work sound; fades are in seconds.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct SampleEdit {
+    pub a: f32,
+    pub b: f32,
+    pub rev: bool,
+    pub inp: f32,
+    pub out: f32,
+    pub fi: f32,
+    pub fo: f32,
+    /// 0 linear, 1 smooth, 2 sharp
+    pub shape: u8,
+    pub gain_db: f32,
+}
+impl Default for SampleEdit {
+    fn default() -> Self {
+        SampleEdit { a: 0.0, b: 1.0, rev: false, inp: 0.0, out: 1.0, fi: 0.002, fo: 0.02, shape: 1, gain_db: 0.0 }
+    }
+}
+impl SampleEdit {
+    /// Index into the file of work position `f` (0..1).
+    pub fn src_index(&self, f: f32, len: usize) -> f32 {
+        let span = (self.b - self.a) * len as f32;
+        if self.rev {
+            (self.b * len as f32 - 1.0 - f * span).max(0.0)
+        } else {
+            self.a * len as f32 + f * span
+        }
+    }
+    /// Length of the work sound, in samples of the file.
+    pub fn work_len(&self, len: usize) -> f32 {
+        ((self.b - self.a) * len as f32).max(1.0)
+    }
+    pub fn fade_shape(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self.shape {
+            0 => x,
+            1 => (x * std::f32::consts::FRAC_PI_2).sin().powi(2),
+            _ => 1.0 - (1.0 - x).powi(3),
+        }
+    }
+    pub fn gain(&self) -> f32 {
+        10f32.powf(self.gain_db / 20.0)
+    }
+    /// Keep the values sensible after an edit.
+    pub fn tidy(&mut self, work_secs: f32) {
+        self.a = self.a.clamp(0.0, 0.999);
+        self.b = self.b.clamp(self.a + 0.0005, 1.0);
+        self.inp = self.inp.clamp(0.0, 0.998);
+        self.out = self.out.clamp(self.inp + 0.002, 1.0);
+        let len = (self.out - self.inp) * work_secs;
+        self.fi = self.fi.clamp(0.0, len);
+        self.fo = self.fo.clamp(0.0, (len - self.fi).max(0.0));
+        self.gain_db = self.gain_db.clamp(-24.0, 24.0);
+        self.shape = self.shape.min(2);
+    }
+}
+
 fn yes() -> bool {
     true
 }
 impl Default for TrackSetup {
     fn default() -> Self {
-        TrackSetup { sample_path: None, use_sample: false, fx_on: true, stut: false }
+        TrackSetup { sample_path: None, use_sample: false, fx_on: true, stut: false, edit: SampleEdit::default() }
     }
 }
 

@@ -13,6 +13,7 @@ fn apply_loaded_samples(_c: &C, v: &mut View) {
     for (t, path) in list {
         v.proj.tracks[t].sample_path = Some(path);
         v.proj.tracks[t].use_sample = true;
+        v.proj.tracks[t].edit = SampleEdit::default();
     }
 }
 
@@ -55,16 +56,21 @@ fn sound_section(g: &mut Gx, c: &C, v: &mut View) {
     }
     g.text(&fname, x, 526.0, Fnt::Sans, 12.0, if err.is_some() { RED } else if slot.is_some() { T_ } else { M_ }, L, 0.0);
     if let Some(s) = &slot {
-        g.text(&format!("{:.2} s", s.data.len() as f32 / s.rate), x + 150.0, 526.0, Fnt::Mono, 11.0, M_, R, 0.0);
+        let e = &v.proj.tracks[t].edit;
+        g.text(&format!("{:.2} s", (e.out - e.inp) * work_secs(s, e)), x + 150.0, 526.0, Fnt::Mono, 11.0, M_, R, 0.0);
     }
-    pill(g, "edit", x + w - 54.0, 513.0, 54.0, 24.0, "Edit", false, PillOpt { dis: true, tip: "The sample editor arrives in a later update", ..Default::default() });
+    let etip = if slot.is_some() { "Open the sample editor: start, end, fades, trim" } else { "Load a sample first, then edit it here" };
+    if pill(g, "edit", x + w - 54.0, 513.0, 54.0, 24.0, "Edit", false, PillOpt { tip: etip, ..Default::default() }).clicked() {
+        v.ed = Ed { open: true, t, ..Ed::default() };
+    }
     // mini waveform (click to load when empty)
     let wr = g.hit("wave", x, 544.0, w, 34.0).on_hover_text(if slot.is_some() { "Click to choose another sample" } else { "Click to choose a WAV, AIFF or MP3" });
     if let Some(s) = &slot {
-        let n = s.peaks.len().max(2);
+        let peaks = work_peaks(s, &v.proj.tracks[t].edit, 64);
+        let n = peaks.len().max(2);
         let mut top = vec![];
         let mut bot = vec![];
-        for (i, pk) in s.peaks.iter().enumerate() {
+        for (i, pk) in peaks.iter().enumerate() {
             let xx = x + i as f32 / (n - 1) as f32 * w;
             top.push(g.pt(xx, 561.0 - pk * 15.0));
             bot.push(g.pt(xx, 561.0 + pk * 15.0));

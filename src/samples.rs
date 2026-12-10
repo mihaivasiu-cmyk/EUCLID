@@ -128,6 +128,9 @@ pub fn choose_file(prompt: &str) -> Result<Option<PathBuf>, String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        if let Ok(p) = std::env::var("EUCLID_TEST_SAMPLE") {
+            return Ok(Some(PathBuf::from(p)));
+        }
         Ok(rfd::FileDialog::new()
             .set_title(prompt)
             .add_filter("Audio", &["wav", "wave", "aif", "aiff", "mp3"])

@@ -514,6 +514,14 @@ pub struct Shared {
     /// How much of each alien effect is sounding (0..1), and the output level, for the animations.
     pub alien_env: [AtomicF32; 3],
     pub out_level: AtomicF32,
+    /// Sample editor audition: play track (-1 none) from a work position (<0: from the in point),
+    /// looping or not; stop; and where it's playing (<0: not playing).
+    pub ed_play: AtomicI32,
+    pub ed_from: AtomicF32,
+    pub ed_loop: AtomicBool,
+    pub ed_stop: AtomicBool,
+    pub ed_track: AtomicI32,
+    pub ed_pos: AtomicF32,
 }
 
 impl Default for Shared {
@@ -539,6 +547,12 @@ impl Default for Shared {
             actions: Mutex::new(Vec::with_capacity(64)),
             alien_env: std::array::from_fn(|_| AtomicF32::new(0.0)),
             out_level: AtomicF32::new(0.0),
+            ed_play: AtomicI32::new(-1),
+            ed_from: AtomicF32::new(-1.0),
+            ed_loop: AtomicBool::new(false),
+            ed_stop: AtomicBool::new(false),
+            ed_track: AtomicI32::new(-1),
+            ed_pos: AtomicF32::new(-1.0),
         }
     }
 }
@@ -622,6 +636,7 @@ struct Snap {
     use_sample: [bool; NUM_TRACKS],
     fx_on: [bool; NUM_TRACKS],
     stut: [bool; NUM_TRACKS],
+    edit: [project::SampleEdit; NUM_TRACKS],
 }
 
 /// One logged hit, for stutter: where it fell (in beats), which track, how hard.
@@ -887,6 +902,28 @@ impl Plugin for EuclidEight {
             }
         }
 
+        // the sample editor's audition: plays the kept part in full, through the track
+        let ep = self.shared.ed_play.swap(-1, Ordering::Relaxed);
+        if self.shared.ed_stop.swap(false, Ordering::Relaxed) {
+            if let Ok(t) = usize::try_from(self.shared.ed_track.swap(-1, Ordering::Relaxed)) {
+                if t < NUM_TRACKS {
+                    self.voices[t].stop();
+                }
+            }
+        }
+        if let Ok(t) = usize::try_from(ep) {
+            if t < NUM_TRACKS {
+                if let Some(s) = self.shared.samples.slots.try_read().and_then(|s| s[t].clone()) {
+                    let e = self.snap.as_ref().map(|s| s.edit[t]).unwrap_or_default();
+                    let from = self.shared.ed_from.load(Ordering::Relaxed);
+                    let looping = self.shared.ed_loop.load(Ordering::Relaxed);
+                    self.amp[t] = 1.0;
+                    self.voices[t].trigger_edited(s, self.params.tracks[t].tune.value(), 1.0, &e, (from >= 0.0).then_some(from), looping);
+                    self.shared.ed_track.store(t as i32, Ordering::Relaxed);
+                }
+            }
+        }
+
         let holds = self.shared.holds();
         // the granulizer sleeps unless something is sent to it (or it's frozen)
         let grain_active = self.params.fx.grain_on.value()
@@ -1029,6 +1066,12 @@ impl Plugin for EuclidEight {
         self.shared.scene_tick.store(if playing { self.scene_tick - 1 } else { -1 }, Ordering::Relaxed);
         self.shared.chain_pos.store(self.chain_pos, Ordering::Relaxed);
         self.shared.stutter_active.store(self.st.on, Ordering::Relaxed);
+        let et = self.shared.ed_track.load(Ordering::Relaxed);
+        let pos = usize::try_from(et).ok().filter(|&t| t < NUM_TRACKS).and_then(|t| self.voices[t].sample_pos());
+        self.shared.ed_pos.store(pos.unwrap_or(-1.0), Ordering::Relaxed);
+        if pos.is_none() && et >= 0 {
+            self.shared.ed_track.store(-1, Ordering::Relaxed);
+        }
         for i in 0..3 {
             self.shared.alien_env[i].store(self.alien.pts[i].env, Ordering::Relaxed);
         }
@@ -1059,6 +1102,7 @@ fn take_snap(p: &Project, cur: usize, pending: Option<usize>) -> Snap {
         use_sample: std::array::from_fn(|t| p.tracks[t].use_sample),
         fx_on: std::array::from_fn(|t| p.tracks[t].fx_on),
         stut: std::array::from_fn(|t| p.tracks[t].stut),
+        edit: std::array::from_fn(|t| p.tracks[t].edit),
     }
 }
 
@@ -1139,7 +1183,10 @@ impl EuclidEight {
         let use_sample = self.snap.as_ref().map(|s| s.use_sample[t]).unwrap_or(false);
         let sample = if use_sample { self.shared.samples.slots.try_read().and_then(|s| s[t].clone()) } else { None };
         match sample {
-            Some(s) => self.voices[t].trigger_sample(s, p.tune.value(), p.decay.value()),
+            Some(s) => {
+                let e = self.snap.as_ref().map(|s| s.edit[t]).unwrap_or_default();
+                self.voices[t].trigger_edited(s, p.tune.value(), p.decay.value(), &e, None, false)
+            }
             None => self.voices[t].trigger(p.tune.value(), p.decay.value()),
         }
     }

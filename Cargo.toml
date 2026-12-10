@@ -1,6 +1,6 @@
 [package]
 name = "euclid_eight"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Eight-track Euclidean drum machine (VST3 / CLAP)"
 license = "ISC"

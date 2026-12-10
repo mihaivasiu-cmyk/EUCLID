@@ -1,5 +1,6 @@
 //! Eight synthesized drum voices. Parameters match the WebAudio prototype.
 
+use crate::project::SampleEdit;
 use crate::samples::Sample;
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -128,6 +129,16 @@ pub struct Voice {
     spos: f64,
     sstep: f64,
     stau: f32,
+    /// Sample edit: start index, direction, length (in file samples), fades, gain.
+    s0: f64,
+    sdir: f64,
+    slen: f64,
+    sfrom: f64,
+    sfi: f32,
+    sfo: f32,
+    sgain: f32,
+    sloop: bool,
+    edit: SampleEdit,
 }
 
 impl Voice {
@@ -147,18 +158,57 @@ impl Voice {
             spos: 0.0,
             sstep: 1.0,
             stau: 1.0,
+            s0: 0.0,
+            sdir: 1.0,
+            slen: 0.0,
+            sfrom: 0.0,
+            sfi: 0.0,
+            sfo: 0.0,
+            sgain: 1.0,
+            sloop: false,
+            edit: SampleEdit::default(),
         }
     }
 
     /// Play `sample` instead of the synth. `tune_st` repitches it (semitones);
     /// `decay` 0..1 sets how long it rings: 1 plays it out in full.
     pub fn trigger_sample(&mut self, sample: Arc<Sample>, tune_st: f32, decay: f32) {
+        self.trigger_edited(sample, tune_st, decay, &SampleEdit { fi: 0.0, fo: 0.0, ..SampleEdit::default() }, None, false);
+    }
+
+    /// Play the part of `sample` the editor kept. `from` (a work position) starts
+    /// later than the in point; `looping` repeats in..out (fades only on the way in/out).
+    pub fn trigger_edited(&mut self, sample: Arc<Sample>, tune_st: f32, decay: f32, e: &SampleEdit, from: Option<f32>, looping: bool) {
+        let n = sample.data.len();
+        let wl = e.work_len(n) as f64;
+        self.s0 = e.src_index(e.inp, n) as f64;
+        self.sdir = if e.rev { -1.0 } else { 1.0 };
+        self.slen = ((e.out - e.inp).max(0.0) as f64 * wl).round().max(1.0);
+        self.sfrom = from.map(|f| ((f - e.inp).max(0.0) as f64 * wl).min(self.slen - 1.0)).unwrap_or(0.0).max(0.0);
+        self.sfi = e.fi * sample.rate;
+        self.sfo = e.fo * sample.rate;
+        self.sgain = e.gain();
+        self.sloop = looping;
+        self.edit = *e;
         self.sstep = (sample.rate / self.sr * 2f32.powf(tune_st / 12.0)) as f64;
         self.stau = if decay >= 0.99 { f32::INFINITY } else { 0.03 + decay * decay * 2.5 };
-        self.spos = 0.0;
+        self.spos = self.sfrom;
         self.t = 0.0;
         self.sample = Some(sample);
         self.active = true;
+    }
+
+    /// Where a playing sample is, as a work position (for the editor's playhead).
+    pub fn sample_pos(&self) -> Option<f32> {
+        if !self.active || self.sample.is_none() {
+            return None;
+        }
+        let wl = self.edit.work_len(self.sample.as_ref().map(|s| s.data.len()).unwrap_or(1));
+        Some(self.edit.inp + (self.spos as f32 % self.slen.max(1.0) as f32) / wl)
+    }
+
+    pub fn stop(&mut self) {
+        self.active = false;
     }
 
     pub fn set_sample_rate(&mut self, sr: f32) {
@@ -234,13 +284,33 @@ impl Voice {
             return 0.0;
         }
         if let Some(s) = &self.sample {
-            let i = self.spos as usize;
-            if i + 1 >= s.data.len() {
+            if self.spos >= self.slen {
+                if self.sloop && self.slen > 2.0 {
+                    self.spos %= self.slen;
+                } else {
+                    self.active = false;
+                    return 0.0;
+                }
+            }
+            let at = self.s0 + self.sdir * self.spos;
+            let i = at.floor().max(0.0) as usize;
+            if i >= s.data.len() {
                 self.active = false;
                 return 0.0;
             }
-            let f = (self.spos - i as f64) as f32;
-            let v = s.data[i] + (s.data[i + 1] - s.data[i]) * f;
+            let f = (at - i as f64) as f32;
+            let nx = *s.data.get(i + 1).unwrap_or(&s.data[i]);
+            let v = s.data[i] + (nx - s.data[i]) * f;
+            let p = self.spos as f32;
+            let mut fade = 1.0;
+            if self.sfi > 0.0 && p < self.sfi {
+                fade *= self.edit.fade_shape(p / self.sfi);
+            }
+            let left = self.slen as f32 - p;
+            if self.sfo > 0.0 && left < self.sfo {
+                fade *= self.edit.fade_shape(left / self.sfo);
+            }
+            let v = v * fade * self.sgain;
             let env = if self.stau.is_finite() { (-self.t / self.stau).exp() } else { 1.0 };
             self.spos += self.sstep;
             self.t += 1.0 / self.sr;
@@ -323,10 +393,37 @@ mod tests {
         v.set_sample_rate(48000.0);
         v.trigger_sample(s.clone(), 0.0, 1.0);
         let n = (0..2000).take_while(|_| v.next() != 0.0).count();
-        assert_eq!(n, 999);
+        assert_eq!(n, 1000);
         v.trigger_sample(s, 12.0, 1.0); // an octave up plays twice as fast
         let n = (0..2000).take_while(|_| v.next() != 0.0).count();
         assert!((498..=500).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn edits_play_the_kept_part_with_fades_gain_and_reverse() {
+        let data: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        let s = Arc::new(Sample { data, rate: 1000.0, path: String::new(), name: String::new(), peaks: vec![] });
+        let mut v = Voice::new(0);
+        v.set_sample_rate(1000.0);
+        let e = SampleEdit { inp: 0.2, out: 0.6, fi: 0.0, fo: 0.0, gain_db: 0.0, ..SampleEdit::default() };
+        v.trigger_edited(s.clone(), 0.0, 1.0, &e, None, false);
+        let out: Vec<f32> = (0..1000).map(|_| v.next()).take_while(|&x| x != 0.0).collect();
+        assert_eq!(out.len(), 400);
+        assert!((out[0] - 0.2).abs() < 1e-4 && (out[399] - 0.599).abs() < 1e-3);
+        // reversed: the work sound runs from the end back
+        let e = SampleEdit { rev: true, fi: 0.0, fo: 0.0, ..SampleEdit::default() };
+        v.trigger_edited(s.clone(), 0.0, 1.0, &e, None, false);
+        let first = v.next();
+        assert!(first > 0.99, "{first}");
+        // trimmed window a..b, gain +6 dB, fade in
+        let e = SampleEdit { a: 0.5, b: 1.0, fi: 0.1, fo: 0.0, shape: 0, gain_db: 6.0206, ..SampleEdit::default() };
+        v.trigger_edited(s.clone(), 0.0, 1.0, &e, None, false);
+        let out: Vec<f32> = (0..1000).map(|_| v.next()).collect();
+        assert!(out[0].abs() < 1e-6, "fade starts silent");
+        assert!((out[200] - 2.0 * 0.7).abs() < 1e-2, "{}", out[200]);
+        // looping keeps going
+        v.trigger_edited(s, 0.0, 1.0, &SampleEdit { inp: 0.0, out: 0.1, fi: 0.0, fo: 0.0, ..SampleEdit::default() }, None, true);
+        assert!((0..2000).all(|_| { v.next(); v.sample_pos().is_some() }));
     }
 
     #[test]

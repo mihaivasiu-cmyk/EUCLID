@@ -117,6 +117,7 @@ pub struct View {
     saved_snapshot: String,
     gui_holds: u64,
     pad: Pad,
+    ed: Ed,
     broken: bool,
     init: bool,
 }
@@ -151,6 +152,7 @@ impl Default for View {
             saved_snapshot: String::new(),
             gui_holds: 0,
             pad: Pad::default(),
+            ed: Ed::default(),
             broken: false,
             init: false,
         }
@@ -249,7 +251,7 @@ pub fn create(params: Arc<EuclidParams>, shared: Arc<Shared>) -> Option<Box<dyn 
                     rebuild_note_map(&view.proj, &shared);
                 }
             }
-            if shared.playing.load(Ordering::Relaxed) || view.gui_holds != 0 || view.flash.is_some() || view.pad.busy {
+            if shared.playing.load(Ordering::Relaxed) || view.gui_holds != 0 || view.flash.is_some() || view.pad.busy || (view.ed.open && (view.ed.drag.is_some() || shared.ed_pos.load(Ordering::Relaxed) >= 0.0)) {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(80));
@@ -557,13 +559,17 @@ fn frame(ui: &mut Ui, c: &C, v: &mut View) {
     keys(&mut g, c, v);
     v.gui_holds = 0;
     header(&mut g, c, v);
-    scenes_row(&mut g, c, v);
-    left_col(&mut g, c, v);
-    centre(&mut g, c, v);
-    if v.effects {
-        effects(&mut g, c, v);
+    if v.ed.open {
+        sample_editor(&mut g, c, v);
     } else {
-        voices(&mut g, c, v);
+        scenes_row(&mut g, c, v);
+        left_col(&mut g, c, v);
+        centre(&mut g, c, v);
+        if v.effects {
+            effects(&mut g, c, v);
+        } else {
+            voices(&mut g, c, v);
+        }
     }
     if v.load_open {
         load_popup(&mut g, c, v);
@@ -824,6 +830,10 @@ fn keys(g: &mut Gx, c: &C, v: &mut View) {
                 launch_scene(c, v, nx);
             }
             egui::Key::Escape => {
+                if v.ed.open {
+                    c.shared.ed_stop.store(true, Ordering::Relaxed);
+                }
+                v.ed.open = false;
                 v.proj_open = false;
                 v.load_open = false;
             }
@@ -1053,3 +1063,4 @@ fn scenes_row(g: &mut Gx, c: &C, v: &mut View) {
 
 include!("editor_parts.rs");
 include!("editor_alien.rs");
+include!("editor_sample.rs");
