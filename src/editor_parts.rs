@@ -24,14 +24,9 @@ fn left_col(g: &mut Gx, c: &C, v: &mut View) {
         let rect = g.rc(cx - r, cy - r, 2.0 * r, 2.0 * r);
         g.p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
+    alien_fx(g, c, v);
     g.circle(cx, cy, r, None, Some((G_, 1.0)));
-    g.cap("Gun · lasers", 82.0, 416.0, Color32::from_rgb(0xa6, 0xff, 0x86), CT, 10.0);
-    g.cap("Cigar · smoke", 208.0, 416.0, Color32::from_rgb(0xff, 0xc4, 0x8a), CT, 10.0);
-    g.cap("Third eye · grace", 144.0, 434.0, Color32::from_rgb(0xcf, 0xee, 0xff), CT, 10.0);
-    let soon = PillOpt { dis: true, tip: "The alien pad arrives in the next update", ..Default::default() };
-    pill(g, "kp-latch", 28.0, 448.0, 62.0, 24.0, "Latch", false, soon);
-    pill(g, "kp-smoke", 96.0, 448.0, 80.0, 24.0, "Tube ›", false, soon);
-    pill(g, "kp-fade", 182.0, 448.0, 82.0, 24.0, &format!("Fade {:.1} s", v.proj.fade_out), false, soon);
+    alien_pad(g, c, v);
     sound_section(g, c, v);
 }
 

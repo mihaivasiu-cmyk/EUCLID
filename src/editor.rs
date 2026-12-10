@@ -116,6 +116,7 @@ pub struct View {
     last_disk_save: Instant,
     saved_snapshot: String,
     gui_holds: u64,
+    pad: Pad,
     broken: bool,
     init: bool,
 }
@@ -149,6 +150,7 @@ impl Default for View {
             last_disk_save: Instant::now(),
             saved_snapshot: String::new(),
             gui_holds: 0,
+            pad: Pad::default(),
             broken: false,
             init: false,
         }
@@ -247,7 +249,7 @@ pub fn create(params: Arc<EuclidParams>, shared: Arc<Shared>) -> Option<Box<dyn 
                     rebuild_note_map(&view.proj, &shared);
                 }
             }
-            if shared.playing.load(Ordering::Relaxed) || view.gui_holds != 0 || view.flash.is_some() {
+            if shared.playing.load(Ordering::Relaxed) || view.gui_holds != 0 || view.flash.is_some() || view.pad.busy {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(80));
@@ -1050,3 +1052,4 @@ fn scenes_row(g: &mut Gx, c: &C, v: &mut View) {
 }
 
 include!("editor_parts.rs");
+include!("editor_alien.rs");

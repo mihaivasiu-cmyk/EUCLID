@@ -12,6 +12,7 @@ use parking_lot::{Mutex, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+pub mod alien;
 mod editor;
 pub mod euclid;
 pub mod fx;
@@ -189,6 +190,84 @@ pub enum GrainPitch {
     Down,
     #[name = "Random"]
     Random,
+}
+
+#[derive(Enum, Debug, PartialEq, Clone, Copy)]
+pub enum SmokeMode {
+    #[name = "Tape"]
+    Tape,
+    #[name = "Tube"]
+    Tube,
+    #[name = "Fold"]
+    Fold,
+    #[name = "Crush"]
+    Crush,
+}
+
+/// The alien pad: three master effects (0 lasers, 1 smoke, 2 grace).
+#[derive(Params)]
+pub struct AlienParams {
+    #[id = "las_on"]
+    pub las_on: BoolParam,
+    #[id = "las_x"]
+    pub las_x: FloatParam,
+    #[id = "las_y"]
+    pub las_y: FloatParam,
+    #[id = "smk_on"]
+    pub smk_on: BoolParam,
+    #[id = "smk_x"]
+    pub smk_x: FloatParam,
+    #[id = "smk_y"]
+    pub smk_y: FloatParam,
+    #[id = "grc_on"]
+    pub grc_on: BoolParam,
+    #[id = "grc_x"]
+    pub grc_x: FloatParam,
+    #[id = "grc_y"]
+    pub grc_y: FloatParam,
+    #[id = "smk_mode"]
+    pub smoke_mode: EnumParam<SmokeMode>,
+    #[id = "latch"]
+    pub latch: BoolParam,
+    #[id = "fade"]
+    pub fade: FloatParam,
+}
+
+fn pad_axis(name: &str) -> FloatParam {
+    FloatParam::new(name, 0.0, FloatRange::Linear { min: -1.0, max: 1.0 }).with_value_to_string(formatters::v2s_f32_rounded(2))
+}
+
+impl AlienParams {
+    pub fn on(&self, i: usize) -> &BoolParam {
+        [&self.las_on, &self.smk_on, &self.grc_on][i]
+    }
+    pub fn x(&self, i: usize) -> &FloatParam {
+        [&self.las_x, &self.smk_x, &self.grc_x][i]
+    }
+    pub fn y(&self, i: usize) -> &FloatParam {
+        [&self.las_y, &self.smk_y, &self.grc_y][i]
+    }
+}
+
+impl Default for AlienParams {
+    fn default() -> Self {
+        Self {
+            las_on: BoolParam::new("Lasers On", false),
+            las_x: pad_axis("Lasers X"),
+            las_y: pad_axis("Lasers Y"),
+            smk_on: BoolParam::new("Smoke On", false),
+            smk_x: pad_axis("Smoke X"),
+            smk_y: pad_axis("Smoke Y"),
+            grc_on: BoolParam::new("Grace On", false),
+            grc_x: pad_axis("Grace X"),
+            grc_y: pad_axis("Grace Y"),
+            smoke_mode: EnumParam::new("Smoke Mode", SmokeMode::Tube),
+            latch: BoolParam::new("Latch", false),
+            fade: FloatParam::new("Fade", 2.2, FloatRange::Skewed { min: 0.1, max: 12.0, factor: 0.4 })
+                .with_unit(" s")
+                .with_value_to_string(formatters::v2s_f32_rounded(1)),
+        }
+    }
 }
 
 /// The six effect returns. "On" off = KILL.
@@ -432,6 +511,9 @@ pub struct Shared {
     pub note_map: [AtomicU16; 128],
     /// Actions from MIDI notes that the window carries out (mute, mutate…).
     pub actions: Mutex<Vec<u16>>,
+    /// How much of each alien effect is sounding (0..1), and the output level, for the animations.
+    pub alien_env: [AtomicF32; 3],
+    pub out_level: AtomicF32,
 }
 
 impl Default for Shared {
@@ -455,6 +537,8 @@ impl Default for Shared {
             stutter_active: AtomicBool::new(false),
             note_map: std::array::from_fn(|_| AtomicU16::new(0)),
             actions: Mutex::new(Vec::with_capacity(64)),
+            alien_env: std::array::from_fn(|_| AtomicF32::new(0.0)),
+            out_level: AtomicF32::new(0.0),
         }
     }
 }
@@ -488,6 +572,8 @@ pub struct EuclidParams {
     pub tracks: [TrackParams; NUM_TRACKS],
     #[nested(group = "Effects")]
     pub fx: FxParams,
+    #[nested(group = "Alien")]
+    pub alien: AlienParams,
 }
 
 impl Default for EuclidParams {
@@ -517,6 +603,7 @@ impl Default for EuclidParams {
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
             tracks: std::array::from_fn(TrackParams::new),
             fx: FxParams::default(),
+            alien: AlienParams::default(),
         }
     }
 }
@@ -575,6 +662,7 @@ pub struct EuclidEight {
     chorus: fx::Chorus,
     filter: fx::LfoFilter,
     grain: fx::Granulizer,
+    alien: alien::Alien,
     snap: Option<Box<Snap>>,
     cur: usize,
     pending: Option<usize>,
@@ -609,6 +697,7 @@ impl Default for EuclidEight {
             chorus: fx::Chorus::default(),
             filter: fx::LfoFilter::default(),
             grain: fx::Granulizer::default(),
+            alien: alien::Alien::default(),
             snap: None,
             cur: 0,
             pending: None,
@@ -663,6 +752,7 @@ impl Plugin for EuclidEight {
         self.chorus.prepare(sr);
         self.filter.prepare(sr);
         self.grain.prepare(sr);
+        self.alien.prepare(sr);
         // The project saved with the set: repair it, start on its scene, reload its samples.
         let proj = {
             let mut p = self.params.project.write();
@@ -697,6 +787,7 @@ impl Plugin for EuclidEight {
         self.chorus.reset();
         self.filter.reset();
         self.grain.reset();
+        self.alien.reset();
         self.rolls = [(0, 255, 0.0); 32];
         self.st = Stutter::default();
     }
@@ -804,6 +895,17 @@ impl Plugin for EuclidEight {
                     holds & hold_throw(t, 5) != 0
                         || (self.snap.as_ref().map(|s| s.fx_on[t]).unwrap_or(true) && self.params.tracks[t].send_grain.value() > 0.0)
                 }));
+        let ap = &self.params.alien;
+        let al_tg = alien::Targets {
+            on: std::array::from_fn(|i| ap.on(i).value()),
+            x: std::array::from_fn(|i| ap.x(i).value()),
+            y: std::array::from_fn(|i| ap.y(i).value()),
+            smoke_mode: ap.smoke_mode.value() as usize,
+            fade: ap.fade.value(),
+            beat_s: (60.0 / tempo) as f32,
+        };
+        self.alien.block(&al_tg, buffer.samples() as f32 / self.sample_rate);
+        let mut peak = 0.0f32;
         let st_rate = self.shared.stutter_rate.load(Ordering::Relaxed).min(3) as usize;
         let mut next_event = context.next_event();
         for (i, channels) in buffer.iter_samples().enumerate() {
@@ -910,8 +1012,10 @@ impl Plugin for EuclidEight {
                     r += rr * g;
                 }
             }
+            let (l, r) = self.alien.process(l, r, &al_tg);
             let m = self.params.master.smoothed.next();
             let out = [(l * 0.9).tanh() * m, (r * 0.9).tanh() * m];
+            peak = peak.max(out[0].abs()).max(out[1].abs());
             for (ch, s) in channels.into_iter().enumerate() {
                 *s = out[ch.min(1)];
             }
@@ -925,6 +1029,11 @@ impl Plugin for EuclidEight {
         self.shared.scene_tick.store(if playing { self.scene_tick - 1 } else { -1 }, Ordering::Relaxed);
         self.shared.chain_pos.store(self.chain_pos, Ordering::Relaxed);
         self.shared.stutter_active.store(self.st.on, Ordering::Relaxed);
+        for i in 0..3 {
+            self.shared.alien_env[i].store(self.alien.pts[i].env, Ordering::Relaxed);
+        }
+        let lv = self.shared.out_level.load(Ordering::Relaxed);
+        self.shared.out_level.store(if peak > lv { peak } else { lv * 0.9 }, Ordering::Relaxed);
         ProcessStatus::KeepAlive
     }
 }
